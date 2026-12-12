@@ -392,10 +392,22 @@ class BakaSUWorkflowHardeningTests(unittest.TestCase):
         body = self.step_body("导出内核配置摘要")
         self.assertIn('KROOT="${KERNEL_ROOT:-}"', body)
         self.assertIn("${KROOT:+$KROOT/}out/", body)
-        # The cp must not abort the step: shell has `set -uo pipefail` without -e,
-        # but a failing cp still returned non-zero before the summary was printed.
+        # The cp must not abort the step: it runs before the summary is written.
         self.assertIn('cp -f "$CONFIG_OUTPUT" ./', body)
         self.assertIn("|| echo", body.split('cp -f "$CONFIG_OUTPUT"', 1)[1].split("\n", 1)[0])
+
+    def test_kernel_config_summary_survives_missing_options(self):
+        """The step's shell is `bash -e`, so a non-matching grep aborts it.
+
+        Without `|| true`, grep returning 1 inside a command substitution kills
+        the step before the table or the MISSING line is printed, which hides
+        the real cause.
+        """
+        body = self.step_body("导出内核配置摘要")
+        for option_loop in ("required_opts", "info_opts"):
+            with self.subTest(loop=option_loop):
+                chunk = body.split(f"for opt in ${option_loop}; do", 1)[1].split("done", 1)[0]
+                self.assertIn("|| true)", chunk)
 
 
 class BakaSUSplitLayoutCompatTests(unittest.TestCase):

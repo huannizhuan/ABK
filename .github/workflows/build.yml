@@ -7269,7 +7269,9 @@ jobs:
             echo "| 配置项 | 值 |"
             echo "| --- | --- |"
             for opt in $required_opts; do
-              value="$(grep -E "^${opt}=" "$CONFIG_OUTPUT" | head -n1 | cut -d= -f2-)"
+              # grep 未命中返回 1；步骤 shell 是 bash -e，命令替换失败会直接终止
+              # 整个步骤，导致既不出表也不报缺项。必须 || true 兜住。
+              value="$(grep -E "^${opt}=" "$CONFIG_OUTPUT" | head -n1 | cut -d= -f2- || true)"
               if [ -z "$value" ]; then
                 value="(未设置)"
                 missing="$missing $opt"
@@ -7282,7 +7284,7 @@ jobs:
             echo "| 配置项 | 值 |"
             echo "| --- | --- |"
             for opt in $info_opts; do
-              value="$(grep -E "^${opt}=" "$CONFIG_OUTPUT" | head -n1 | cut -d= -f2-)"
+              value="$(grep -E "^${opt}=" "$CONFIG_OUTPUT" | head -n1 | cut -d= -f2- || true)"
               [ -z "$value" ] && value="(未设置)"
               echo "| \`$opt\` | \`$value\` |"
             done
