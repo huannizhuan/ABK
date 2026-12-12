@@ -346,8 +346,8 @@ object KernelSupport {
             },
             cancelSusfs = when {
                 ksuVariant == KSU_VARIANT_NONE -> true
-                ksuVariant == KSU_VARIANT_BAKASU -> true
                 isOnePlus && !onePlusSusfsEnabled -> true
+                !isOnePlus && !isSusfsSupportedForLine(line.androidVersion, line.kernelVersion) -> true
                 else -> config.cancelSusfs
             },
             kpmPassword = if (isOnePlus || ksuVariant == KSU_VARIANT_NONE || !gkiKpmSupported) "" else config.kpmPassword,
@@ -573,8 +573,32 @@ object KernelSupport {
         return normalizedVariant == KSU_VARIANT_SUKISU
     }
 
+    /**
+     * Variants whose kernel tree can follow the upstream SUSFS patch set, so the build
+     * toggle is meaningful for them.
+     *
+     * BakaSU used to be excluded because its built-in SUSFS could not track the upstream
+     * patch set (PR #328). That is no longer true: the workflow itself has no coupling
+     * between `kernelsu_variant` and `enable_susfs` (see kernel-custom.yml), and a
+     * BakaSU `Latest` + SUSFS build now succeeds end to end. `KSU_VARIANT_NONE` stays
+     * out because there is no root scheme to attach SUSFS to.
+     */
+    val KSU_VARIANTS_WITH_SUSFS = setOf(
+        KSU_VARIANT_OFFICIAL,
+        KSU_VARIANT_SUKISU,
+        KSU_VARIANT_BAKASU,
+    )
+
     fun isSusfsSelectable(ksuVariant: String): Boolean =
-        normalizeKsuVariant(ksuVariant, BUILD_TARGET_GKI) != KSU_VARIANT_BAKASU
+        normalizeKsuVariant(ksuVariant, BUILD_TARGET_GKI) in KSU_VARIANTS_WITH_SUSFS
+
+    /**
+     * Kernel-side counterpart of [isSusfsSelectable]: even on a SUSFS-capable variant the
+     * switch is meaningless on a line the workflow refuses to patch (android17/6.18), so
+     * mirror that guard here instead of letting the build fail later.
+     */
+    fun isSusfsSupportedForLine(androidVersion: String, kernelVersion: String): Boolean =
+        "$androidVersion/$kernelVersion" != ANDROID17_UNSUPPORTED_LINE
 
     fun virtualizationSupportOptions(kernelVersion: String): List<String> =
         if (kernelVersion == "6.12" || kernelVersion == "6.18") listOf("off", "on") else listOf("off", "678", "123", "345")

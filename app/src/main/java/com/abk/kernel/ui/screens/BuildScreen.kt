@@ -1807,14 +1807,22 @@ fun BuildScreen(
                     }
                 } else {
                     val susfsSelectable = KernelSupport.isSusfsSelectable(config.kernelsuVariant)
+                    val susfsLineSupported = KernelSupport.isSusfsSupportedForLine(config.androidVersion, config.kernelVersion)
                     val bbgSupported = KernelSupport.bbgSupported(config.androidVersion, config.kernelVersion)
                     val suppOpSupported = KernelSupport.suppOpSupported(config.androidVersion, config.kernelVersion)
                     SwitchRow(
                         stringResource(R.string.build_enable_susfs),
                         !config.cancelSusfs,
-                        enabled = !noRootScheme && susfsSelectable
+                        enabled = !noRootScheme && susfsSelectable && susfsLineSupported
                     ) {
                         vm.updateBuildConfig(KernelSupport.normalize(config.copy(cancelSusfs = !it)))
+                    }
+                    if (!susfsLineSupported) {
+                        Text(
+                            text = stringResource(R.string.build_susfs_line_unsupported),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                     SwitchRow(stringResource(R.string.build_enable_zram), config.useZram) {
                         vm.updateBuildConfig(config.copy(useZram = it))

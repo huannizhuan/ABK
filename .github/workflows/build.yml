@@ -793,7 +793,15 @@ jobs:
                       || git fetch --depth=1000 origin "$SUSFS_BRANCH" 2>/dev/null \
                       || true
                   fi
-                  git checkout "$CUSTOM_COMMIT"
+                  # 固定提交必须真正检出，否则后续会静默使用分支 HEAD，导致「钉版构建」
+                  # 实际用了别的版本。失败时直接终止，并给出可读原因。
+                  git checkout "$CUSTOM_COMMIT" || {
+                    echo "::error::无法切换到 SUSFS 自定义提交 $CUSTOM_COMMIT（可能尚未拉取到该提交）"
+                    exit 1
+                  }
+                  CUSTOM_HEAD=$(git rev-parse HEAD)
+                  echo "SUSFS 请求提交: $CUSTOM_COMMIT"
+                  echo "SUSFS 实际提交: $CUSTOM_HEAD"
                   cd ..
                 fi
               fi
@@ -1481,7 +1489,39 @@ jobs:
               ;;
             "BakaSU")
               echo "添加 BakaSU..."
-              curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash -s "$BRANCH"
+              requested_ref="$BRANCH"
+              if [ -z "$requested_ref" ]; then
+                echo "::error::BakaSU 请求 ref 为空"
+                exit 1
+              fi
+
+              # 上游 setup.sh 里是 `git checkout "$1" && echo ... || echo "[-] Checkout default branch"`，
+              # 一旦 ref 解析失败会静默回退到默认分支并继续，构建会用错源码却依然成功。
+              # 这里下载到本地（-f 让 404 直接失败）、去掉静默回退，再校验实际检出 HEAD。
+              setup_script="$(mktemp)"
+              curl -fLSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" -o "$setup_script"
+              if grep -qF 'git checkout "$1" && echo "[-] Checked out $1." || echo "[-] Checkout default branch"' "$setup_script"; then
+                sed -i '/git checkout "\$1" && echo /c\        git checkout "$1" && echo "[-] Checked out $1."' "$setup_script"
+              fi
+              bash "$setup_script" "$requested_ref"
+              rm -f "$setup_script"
+
+              if [ ! -d KernelSU/.git ]; then
+                echo "::error::BakaSU setup 完成后未找到 KernelSU Git 仓库"
+                exit 1
+              fi
+              requested_head="$(git -C KernelSU rev-parse "${requested_ref}^{commit}" 2>/dev/null)" || {
+                echo "::error::BakaSU 无法解析请求 ref: $requested_ref"
+                exit 1
+              }
+              resolved_head="$(git -C KernelSU rev-parse HEAD)"
+              echo "BakaSU 请求 ref: $requested_ref"
+              echo "BakaSU 请求 HEAD: $requested_head"
+              echo "BakaSU 最终 HEAD: $resolved_head"
+              if [ "$requested_head" != "$resolved_head" ]; then
+                echo "::error::BakaSU setup 静默回退或检出错误: 请求 $requested_head，实际 $resolved_head"
+                exit 1
+              fi
               ;;
           esac
 
@@ -1525,6 +1565,41 @@ jobs:
                   if anchor in text:
                       return text.replace(anchor, anchor + include_line, 1)
               raise SystemExit(f"{path} missing include anchor for {include_line.strip()}")
+
+          BAKASU_SELINUX_HIDE_PATHS = (
+              "feature/selinux_hide.c",
+              "feature/selinux_hide/selinux_hide.c",
+          )
+
+          def resolve_bakasu_selinux_hide(kernel_dir):
+              """定位 selinux_hide 主文件。
+
+              BakaSU 2b558ca5 (2026-11-22) 把 feature/selinux_hide.c 拆成了
+              feature/selinux_hide/ 目录（selinux_hide.c + selinux_hide_auto.c +
+              selinux_hide_susfs.c）。两种布局都要支持，先试旧路径以保持平铺布局
+              的既有行为不变。
+              """
+              for relative in BAKASU_SELINUX_HIDE_PATHS:
+                  candidate = kernel_dir / relative
+                  if candidate.exists():
+                      return candidate
+              raise SystemExit(
+                  f"{kernel_dir} 缺少 BakaSU selinux_hide 源码，已尝试: "
+                  + ", ".join(BAKASU_SELINUX_HIDE_PATHS)
+              )
+
+          def expand_local_includes(path):
+              """把同目录下被引用的 .c 文本并入，用于跨文件符号检查。
+
+              目录布局下 selinux_hide.c 通过 #include 把 selinux_hide_auto.c
+              合并成同一编译单元，单文件读取看不到 auto.c 里的符号。
+              """
+              text = path.read_text()
+              for match in re.finditer(r'(?m)^\s*#include\s+"([^"]+\.c)"', text):
+                  sibling = path.parent / match.group(1)
+                  if sibling.is_file():
+                      text += "\n" + sibling.read_text(errors="ignore")
+              return text
 
           def patch_bakasu_selinux_hide(path):
               original = path.read_text()
@@ -1617,19 +1692,38 @@ jobs:
                   print(f"Patched BakaSU selinux_hide compatibility exports: {path}")
 
               final_text = path.read_text()
+              # BakaSU fa12ffde (2026-10-10) 起删除了 selinux_state.fake_state，改用
+              # backup_policydb / backup_sidtab + ksu_security_context_to_sid() 系列。
+              # 因此 fake_state 与两个 security_*_with_policy 都是可选导出：源码里有时由
+              # 下面的 forbidden_patterns 保证已去掉 static，源码里没有时直接跳过，
+              # 不能写成无条件 required，否则新版 BakaSU 必然误报并中断构建。
               required = (
-                  "struct selinux_state fake_state;",
                   "DEFINE_STATIC_KEY_FALSE(fake_status_initialize_key);",
                   "struct page *fake_status = NULL;",
                   "bool ksu_selinux_hide_enabled __read_mostly",
                   "bool ksu_selinux_hide_running __read_mostly",
                   "void initialize_fake_status(",
-                  "int security_context_to_sid_with_policy(",
-                  "int security_sid_to_context_with_policy(",
               )
               missing = [marker for marker in required if marker not in final_text]
               if missing:
                   raise SystemExit(f"{path} missing BakaSU SELinux compatibility markers: {missing}")
+
+              # 版本自洽守卫：源码要么是含 fake_state 的旧接口，要么是含 backup_policydb /
+              # backup_sidtab 的新接口；两者皆无说明上游结构再次变化，必须显式失败而不是静默放过。
+              # 用展开同目录 #include 后的文本判定，因为目录布局下 ksu_security_context_to_sid()
+              # 位于 selinux_hide_auto.c，被 selinux_hide.c 用 #include 合并进同一编译单元。
+              expanded_text = expand_local_includes(path)
+              if "struct selinux_state fake_state;" not in expanded_text:
+                  absent = [
+                      marker
+                      for marker in ("backup_policydb", "backup_sidtab", "ksu_security_context_to_sid")
+                      if marker not in expanded_text
+                  ]
+                  if absent:
+                      raise SystemExit(
+                          f"{path} has neither selinux_state.fake_state nor the newer "
+                          f"backup_policydb/backup_sidtab interface (missing {absent})"
+                      )
 
               forbidden_patterns = {
                   "fake_state": r"(?m)^\s*(?:static|__maybe_static)\s+struct\s+selinux_state\s+fake_state\s*;",
@@ -1647,11 +1741,17 @@ jobs:
               if present:
                   raise SystemExit(f"{path} still has non-exported BakaSU SELinux symbols: {present}")
 
-              if (
-                  "void __nocfi security_compute_av_user_with_policy(" not in final_text
-                  and "void security_compute_av_user_with_policy(" not in final_text
-              ):
-                  raise SystemExit(f"{path} missing exported security_compute_av_user_with_policy()")
+              # 三个 _with_policy 只在旧布局里由本文件定义、并被上面的正则去掉 static。
+              # 目录布局 (2b558ca5+) 把它们留在 selinux_hide_auto.c 中保持 static，
+              # 上游自行编译通过；BakaSU 实际应用的 50_add 补丁也不引用这些符号
+              # （只有仅限 Official 的 10_enable 才引用），因此本文件没有该函数时
+              # 不应要求导出，否则会把正常的新布局判成失败。
+              if "security_compute_av_user_with_policy" in original:
+                  if (
+                      "void __nocfi security_compute_av_user_with_policy(" not in final_text
+                      and "void security_compute_av_user_with_policy(" not in final_text
+                  ):
+                      raise SystemExit(f"{path} missing exported security_compute_av_user_with_policy()")
 
           def patch_bakasu_rules(path):
               original = path.read_text()
@@ -1794,15 +1894,14 @@ jobs:
                       print("Injected missing SukiSU/BakaSU SUSFS static key definitions:", ", ".join(missing_true + missing_false))
 
               if variant == "BakaSU":
-                  selinux_hide_c = kernel_dir / "feature/selinux_hide.c"
+                  selinux_hide_c = resolve_bakasu_selinux_hide(kernel_dir)
                   rules_c = kernel_dir / "selinux/rules.c"
                   selinux_c = kernel_dir / "selinux/selinux.c"
-                  if not selinux_hide_c.exists():
-                      raise SystemExit(f"{kernel_dir} missing feature/selinux_hide.c")
                   if not rules_c.exists():
                       raise SystemExit(f"{kernel_dir} missing selinux/rules.c")
                   if not selinux_c.exists():
                       raise SystemExit(f"{kernel_dir} missing selinux/selinux.c")
+                  print(f"BakaSU selinux_hide 源码: {selinux_hide_c}")
                   patch_bakasu_selinux_hide(selinux_hide_c)
                   patch_bakasu_rules(rules_c)
                   patch_bakasu_selinux(selinux_c)
@@ -1994,7 +2093,13 @@ jobs:
               return 1
             fi
 
-            patch -p1 < "$patch_source" || true
+            # 可选修复补丁：不同内核 sub level 的上下文差异会导致 hunk 被跳过，属预期情况，
+            # 但必须留下可统计的告警，避免「补丁没打上」被完全掩盖。
+            local fix_rc=0
+            patch -p1 < "$patch_source" || fix_rc=$?
+            if [ "$fix_rc" -ne 0 ]; then
+              echo "::warning::SUSFS 修复补丁部分未应用（返回码 $fix_rc）: ${patch_source#$KERNEL_PATCHES/}"
+            fi
             return 0
           }
 
@@ -2020,7 +2125,11 @@ jobs:
             if [ -n "$SUSFS_KSU_FIX_ROOT" ]; then
               for fallback_patch in 1_fix_base.c.patch 2_fix_base.c.patch; do
                 if [ -f "$SUSFS_KSU_FIX_ROOT/$fallback_patch" ]; then
-                  patch -p1 < "$SUSFS_KSU_FIX_ROOT/$fallback_patch" || true
+                  local fb_rc=0
+                  patch -p1 < "$SUSFS_KSU_FIX_ROOT/$fallback_patch" || fb_rc=$?
+                  if [ "$fb_rc" -ne 0 ]; then
+                    echo "::warning::SUSFS base 回退补丁部分未应用（返回码 $fb_rc）: $fallback_patch"
+                  fi
                   applied=1
                 fi
               done
@@ -2058,7 +2167,24 @@ jobs:
           esac
 
           cd $KERNEL_ROOT/common
-          patch -p1 < "50_add_susfs_in_gki-${ABK_ANDROID_VERSION}-${ABK_KERNEL_VERSION}.patch" || true
+          # 50_add 是 SUSFS 的骨架补丁：它落地失败时绝不能静默继续，否则会在编译阶段才以
+          # 难懂的符号缺失报错。这里保留可诊断的 warning，但把「骨架文件仍缺失」升级为硬失败。
+          patch_rc=0
+          patch -p1 < "50_add_susfs_in_gki-${ABK_ANDROID_VERSION}-${ABK_KERNEL_VERSION}.patch" || patch_rc=$?
+          if [ "$patch_rc" -ne 0 ]; then
+            echo "::warning::50_add SUSFS 骨架补丁返回码 $patch_rc，部分 hunk 可能已跳过"
+            REJ_LIST=$(find . -name '*.rej' 2>/dev/null | head -20)
+            if [ -n "$REJ_LIST" ]; then
+              echo "被拒绝的 hunk 文件："
+              echo "$REJ_LIST"
+            fi
+          fi
+
+          if [ ! -f ./fs/susfs.c ]; then
+            echo "::error::50_add SUSFS 骨架补丁未生效：common/fs/susfs.c 不存在（patch 返回码 $patch_rc）"
+            find . -name '*.rej' 2>/dev/null | head -20 || true
+            exit 1
+          fi
 
           if [ "$ABK_KSU_VARIANT" == "SukiSU" ] || [ "$ABK_KSU_VARIANT" == "BakaSU" ]; then
             SUSFS_C="./fs/susfs.c"
@@ -7062,6 +7188,127 @@ jobs:
             fi
           fi
 
+      - name: 导出内核配置摘要
+        if: always() && inputs.ksu_variant != 'None'
+        run: |
+          set -uo pipefail
+          SUMMARY="kernel-config-summary.txt"
+          CONFIG_OUTPUT=""
+          # 本步骤没有 working-directory，相对路径按仓库根解析；而内核是以
+          # O=$KERNEL_ROOT/out/<android>-<kernel>/common 做外部模块构建的，
+          # 所以要先按 KERNEL_ROOT 拼绝对路径找，再退回旧相对路径。
+          KROOT="${KERNEL_ROOT:-}"
+          for candidate in \
+            "${KROOT:+$KROOT/}out/${{ inputs.android_version }}-${{ inputs.kernel_version }}/common/.config" \
+            "${KROOT:+$KROOT/}out/${{ inputs.android_version }}-${{ inputs.kernel_version }}/.config" \
+            "${KROOT:+$KROOT/}common/.config" \
+            "out/${{ inputs.android_version }}-${{ inputs.kernel_version }}/common/.config" \
+            "out/${{ inputs.android_version }}-${{ inputs.kernel_version }}/.config" \
+            "common/.config"; do
+            if [ -f "$candidate" ]; then
+              CONFIG_OUTPUT="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$CONFIG_OUTPUT" ]; then
+            {
+              echo "# 内核配置摘要"
+              echo ""
+              echo "未能找到构建产出的 .config（可能是 bazel 构建路径未落盘 .config）。"
+              echo "请参考 defconfig: $DEFCONFIG"
+            } > "$SUMMARY"
+            echo "::warning::未找到 .config，配置摘要仅记录 defconfig 路径"
+            cat "$SUMMARY"
+            exit 0
+          fi
+
+          echo "使用配置来源: $CONFIG_OUTPUT"
+          # 复制失败不能中断摘要：shell 用 set -uo pipefail，cp 非零会让脚本停下，
+          # 结果既没生成摘要也没打印缺项，失败原因看不出来。
+          cp -f "$CONFIG_OUTPUT" ./ 2>/dev/null || echo "::notice::无法复制 .config 到工作目录，已跳过（摘要仍会生成）"
+
+          # 门禁必须跟实际启用的功能开关联动：未开启 ZRAM / Networking / SUSFS 时不检查
+          # 对应选项，否则会把本来能通过的构建误判为失败。
+          required_opts="CONFIG_KSU"
+          if [ "${{ inputs.use_zram }}" = "true" ]; then
+            required_opts="$required_opts
+          CONFIG_ZRAM
+          CONFIG_ZSMALLOC
+          CONFIG_CRYPTO_LZ4HC
+          CONFIG_CRYPTO_LZ4K
+          CONFIG_CRYPTO_LZ4KD
+          CONFIG_CRYPTO_842"
+          fi
+          if [ "${{ inputs.use_networking }}" = "true" ]; then
+            required_opts="$required_opts
+          CONFIG_TCP_CONG_BBR
+          CONFIG_DEFAULT_BBR
+          CONFIG_IP_SET
+          CONFIG_NETFILTER_XT_SET"
+          fi
+          if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+            required_opts="$required_opts
+          CONFIG_KSU_SUSFS"
+          fi
+
+          info_opts="
+          CONFIG_KVM
+          CONFIG_KVM_ARM64
+          CONFIG_IP_SET_MAX
+          "
+
+          missing=""
+          {
+            echo "# 内核配置摘要"
+            echo ""
+            echo "配置来源: \`$CONFIG_OUTPUT\`"
+            echo ""
+            echo "## 关键项"
+            echo ""
+            echo "| 配置项 | 值 |"
+            echo "| --- | --- |"
+            for opt in $required_opts; do
+              # grep 未命中返回 1；步骤 shell 是 bash -e，命令替换失败会直接终止
+              # 整个步骤，导致既不出表也不报缺项。必须 || true 兜住。
+              value="$(grep -E "^${opt}=" "$CONFIG_OUTPUT" | head -n1 | cut -d= -f2- || true)"
+              if [ -z "$value" ]; then
+                value="(未设置)"
+                missing="$missing $opt"
+              fi
+              echo "| \`$opt\` | \`$value\` |"
+            done
+            echo ""
+            echo "## 参考项（不作门禁）"
+            echo ""
+            echo "| 配置项 | 值 |"
+            echo "| --- | --- |"
+            for opt in $info_opts; do
+              value="$(grep -E "^${opt}=" "$CONFIG_OUTPUT" | head -n1 | cut -d= -f2- || true)"
+              [ -z "$value" ] && value="(未设置)"
+              echo "| \`$opt\` | \`$value\` |"
+            done
+            echo ""
+            echo "## IP_SET 子项"
+            echo ""
+            echo '```'
+            grep -E '^CONFIG_IP_SET' "$CONFIG_OUTPUT" || echo "(无)"
+            echo '```'
+            echo ""
+            if [ -n "$missing" ]; then
+              echo "MISSING:$missing"
+            else
+              echo "MISSING: 无（全部关键项均存在）"
+            fi
+          } > "$SUMMARY"
+
+          cat "$SUMMARY"
+          if [ -n "$missing" ]; then
+            echo "::error::内核配置缺少关键项:$missing"
+            exit 1
+          fi
+          echo "内核配置摘要校验通过"
+
       - name: 收集补丁冲突文件
         if: always()
         run: |
@@ -7097,6 +7344,8 @@ jobs:
             ABK_FLASH_DEPENDENCIES.json
             LICENSE
             THIRD_PARTY_NOTICES.md
+            kernel-config-summary.txt
+            .config
           compression-level: 9
 
       - name: 上传补丁冲突文件
