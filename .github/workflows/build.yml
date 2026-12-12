@@ -7224,7 +7224,9 @@ jobs:
           fi
 
           echo "使用配置来源: $CONFIG_OUTPUT"
-          cp "$CONFIG_OUTPUT" ./
+          # 复制失败不能中断摘要：shell 用 set -uo pipefail，cp 非零会让脚本停下，
+          # 结果既没生成摘要也没打印缺项，失败原因看不出来。
+          cp -f "$CONFIG_OUTPUT" ./ 2>/dev/null || echo "::notice::无法复制 .config 到工作目录，已跳过（摘要仍会生成）"
 
           # 门禁必须跟实际启用的功能开关联动：未开启 ZRAM / Networking / SUSFS 时不检查
           # 对应选项，否则会把本来能通过的构建误判为失败。

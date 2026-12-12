@@ -382,6 +382,21 @@ class BakaSUWorkflowHardeningTests(unittest.TestCase):
         self.assertIn("kernel-config-summary.txt", upload)
         self.assertIn(".config", upload)
 
+    def test_kernel_config_summary_probes_under_kernel_root(self):
+        """The step has no working-directory, so bare relative probes miss.
+
+        The kernel is built with O=$KERNEL_ROOT/out/<android>-<kernel>/common,
+        so the summary step has to try KERNEL_ROOT first; otherwise it always
+        reports 未找到 .config and the artifact gets an empty table.
+        """
+        body = self.step_body("导出内核配置摘要")
+        self.assertIn('KROOT="${KERNEL_ROOT:-}"', body)
+        self.assertIn("${KROOT:+$KROOT/}out/", body)
+        # The cp must not abort the step: shell has `set -uo pipefail` without -e,
+        # but a failing cp still returned non-zero before the summary was printed.
+        self.assertIn('cp -f "$CONFIG_OUTPUT" ./', body)
+        self.assertIn("|| echo", body.split('cp -f "$CONFIG_OUTPUT"', 1)[1].split("\n", 1)[0])
+
 
 class BakaSUSplitLayoutCompatTests(unittest.TestCase):
     """BakaSU >= 2b558ca5 moved selinux_hide.c into its own directory.
