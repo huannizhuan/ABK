@@ -133,6 +133,64 @@ BROKEN_SOURCE = textwrap.dedent(
 )
 
 
+# BakaSU 2b558ca5 (2026-11-22) split selinux_hide into a directory. The main
+# file keeps the fake_status family and #includes its siblings; the
+# _with_policy helpers stay static in selinux_hide_auto.c.
+SPLIT_MAIN_SOURCE = textwrap.dedent(
+    """\
+    #include <linux/version.h>
+    #include <linux/jump_label.h>
+
+    #ifdef KSU_COMPAT_USE_STATIC_KEY
+    __maybe_static DEFINE_STATIC_KEY_FALSE(fake_status_initialize_key);
+    #else
+    static bool fake_status_initialize_key __read_mostly = false;
+    #endif
+
+    __maybe_static struct page *fake_status = NULL;
+    __maybe_static void initialize_fake_status();
+
+    __maybe_static bool ksu_selinux_hide_running __read_mostly = false;
+    __maybe_static bool ksu_selinux_hide_enabled __read_mostly = false;
+
+    void initialize_fake_status(void)
+    {
+    }
+
+    #include "selinux_hide_auto.c"
+    """
+)
+
+SPLIT_AUTO_SOURCE = textwrap.dedent(
+    """\
+    static struct policydb *backup_policydb = NULL;
+    static struct sidtab *backup_sidtab = NULL;
+
+    static int security_context_to_sid_with_policy(struct selinux_policy *policy, const char *scontext,
+                                                   u32 scontext_len, u32 *sid)
+    {
+        return ksu_security_context_to_sid(backup_policydb, backup_sidtab, scontext, scontext_len, sid);
+    }
+
+    static void security_compute_av_user_with_policy(struct selinux_policy *policy, u32 ssid, u32 tsid,
+                                                     u16 tclass, struct av_decision *avd)
+    {
+    }
+    """
+)
+
+
+def load_selinux_hide_namespace():
+    """Extract the patcher plus its helpers (path resolution, include expansion)."""
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    start = workflow.index("          def preprocessor_delta(")
+    end = workflow.index("          def patch_bakasu_rules(path):")
+    source = textwrap.dedent(workflow[start:end])
+    namespace = {"re": re, "Path": Path}
+    exec(compile(source, "<patch_bakasu_selinux_hide>", "exec"), namespace)
+    return namespace
+
+
 def load_selinux_hide_patcher():
     """Extract patch_bakasu_selinux_hide() from build.yml without importing YAML.
 
@@ -140,13 +198,7 @@ def load_selinux_hide_patcher():
     out textually along with the helpers it calls, de-indented, and exec'd with
     the names it relies on.
     """
-    workflow = WORKFLOW.read_text(encoding="utf-8")
-    start = workflow.index("          def preprocessor_delta(")
-    end = workflow.index("          def patch_bakasu_rules(path):")
-    source = textwrap.dedent(workflow[start:end])
-    namespace = {"re": re, "Path": Path}
-    exec(compile(source, "<patch_bakasu_selinux_hide>", "exec"), namespace)
-    return namespace["patch_bakasu_selinux_hide"]
+    return load_selinux_hide_namespace()["patch_bakasu_selinux_hide"]
 
 
 class BakaSUSelinuxHideCompatTests(unittest.TestCase):
@@ -329,6 +381,96 @@ class BakaSUWorkflowHardeningTests(unittest.TestCase):
         upload = self.workflow.split("- name: 上传构建产物", 1)[1].split("- name: 上传补丁冲突文件", 1)[0]
         self.assertIn("kernel-config-summary.txt", upload)
         self.assertIn(".config", upload)
+
+
+class BakaSUSplitLayoutCompatTests(unittest.TestCase):
+    """BakaSU >= 2b558ca5 moved selinux_hide.c into its own directory.
+
+    Two independent regressions came with that move: the hard-coded path no
+    longer exists (build aborts), and the version guard read only the main file
+    so it could not see ksu_security_context_to_sid() in selinux_hide_auto.c.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = WORKFLOW.read_text(encoding="utf-8")
+        cls.namespace = load_selinux_hide_namespace()
+        cls.patch_fn = staticmethod(cls.namespace["patch_bakasu_selinux_hide"])
+        cls.resolve_fn = staticmethod(cls.namespace["resolve_bakasu_selinux_hide"])
+
+    def test_resolver_finds_both_layouts(self):
+        import tempfile
+
+        for relative in ("feature/selinux_hide.c", "feature/selinux_hide/selinux_hide.c"):
+            with self.subTest(layout=relative), tempfile.TemporaryDirectory() as temp:
+                kernel_dir = Path(temp)
+                target = kernel_dir / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(SPLIT_MAIN_SOURCE, encoding="utf-8")
+                self.assertEqual(target, self.resolve_fn(kernel_dir))
+
+    def test_resolver_reports_both_candidates_when_absent(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaises(SystemExit) as caught:
+                self.resolve_fn(Path(temp))
+        message = str(caught.exception)
+        self.assertIn("feature/selinux_hide.c", message)
+        self.assertIn("feature/selinux_hide/selinux_hide.c", message)
+
+    def test_split_layout_patches_through_the_include(self):
+        """The guard must see ksu_security_context_to_sid() in the included file."""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp) / "feature/selinux_hide"
+            directory.mkdir(parents=True)
+            main = directory / "selinux_hide.c"
+            main.write_text(SPLIT_MAIN_SOURCE, encoding="utf-8")
+            (directory / "selinux_hide_auto.c").write_text(SPLIT_AUTO_SOURCE, encoding="utf-8")
+
+            self.patch_fn(main)
+            patched = main.read_text(encoding="utf-8")
+
+            # The fake_status family the SUSFS skeleton patch links against is exported.
+            self.assertNotIn("__maybe_static struct page *fake_status", patched)
+            self.assertIn("struct page *fake_status", patched)
+            self.assertIn("void initialize_fake_status(void);", patched)
+
+            # The main file never defined the _with_policy helper, so the export
+            # assertion must not fire for split layouts.
+            self.assertNotIn("security_compute_av_user_with_policy", patched)
+
+            # A second pass over the same tree has to be a no-op.
+            self.patch_fn(main)
+            self.assertEqual(main.read_text(encoding="utf-8"), patched)
+
+    def test_compute_av_user_export_is_gated_on_local_definition(self):
+        """Only layouts that define the helper locally get the export assertion."""
+        body = self.workflow
+        start = body.index("          def patch_bakasu_selinux_hide(path):")
+        end = body.index("          def patch_bakasu_rules(path):")
+        patcher = body[start:end]
+        self.assertIn('if "security_compute_av_user_with_policy" in original:', patcher)
+
+    def test_workflow_uses_the_resolver_not_a_hard_coded_path(self):
+        self.assertIn("resolve_bakasu_selinux_hide(kernel_dir)", self.workflow)
+        self.assertNotIn(
+            'selinux_hide_c = kernel_dir / "feature/selinux_hide.c"',
+            self.workflow,
+        )
+
+    def test_both_rebuild_scripts_probe_both_layouts(self):
+        key = "for relative in (\"feature/selinux_hide.c\", \"feature/selinux_hide/selinux_hide.c\"):"
+        for script in (
+            ROOT / "new_test/rebuild.sh",
+            ROOT / "desktop/assets/local_build/rebuild.sh",
+        ):
+            with self.subTest(script=script.name):
+                text = script.read_text(encoding="utf-8")
+                self.assertIn(key, text)
+                self.assertNotIn('selinux_hide_c = kernel_dir / "feature/selinux_hide.c"', text)
 
 
 if __name__ == "__main__":

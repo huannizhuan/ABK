@@ -1566,6 +1566,41 @@ jobs:
                       return text.replace(anchor, anchor + include_line, 1)
               raise SystemExit(f"{path} missing include anchor for {include_line.strip()}")
 
+          BAKASU_SELINUX_HIDE_PATHS = (
+              "feature/selinux_hide.c",
+              "feature/selinux_hide/selinux_hide.c",
+          )
+
+          def resolve_bakasu_selinux_hide(kernel_dir):
+              """定位 selinux_hide 主文件。
+
+              BakaSU 2b558ca5 (2026-11-22) 把 feature/selinux_hide.c 拆成了
+              feature/selinux_hide/ 目录（selinux_hide.c + selinux_hide_auto.c +
+              selinux_hide_susfs.c）。两种布局都要支持，先试旧路径以保持平铺布局
+              的既有行为不变。
+              """
+              for relative in BAKASU_SELINUX_HIDE_PATHS:
+                  candidate = kernel_dir / relative
+                  if candidate.exists():
+                      return candidate
+              raise SystemExit(
+                  f"{kernel_dir} 缺少 BakaSU selinux_hide 源码，已尝试: "
+                  + ", ".join(BAKASU_SELINUX_HIDE_PATHS)
+              )
+
+          def expand_local_includes(path):
+              """把同目录下被引用的 .c 文本并入，用于跨文件符号检查。
+
+              目录布局下 selinux_hide.c 通过 #include 把 selinux_hide_auto.c
+              合并成同一编译单元，单文件读取看不到 auto.c 里的符号。
+              """
+              text = path.read_text()
+              for match in re.finditer(r'(?m)^\s*#include\s+"([^"]+\.c)"', text):
+                  sibling = path.parent / match.group(1)
+                  if sibling.is_file():
+                      text += "\n" + sibling.read_text(errors="ignore")
+              return text
+
           def patch_bakasu_selinux_hide(path):
               original = path.read_text()
               text = original
@@ -1675,11 +1710,14 @@ jobs:
 
               # 版本自洽守卫：源码要么是含 fake_state 的旧接口，要么是含 backup_policydb /
               # backup_sidtab 的新接口；两者皆无说明上游结构再次变化，必须显式失败而不是静默放过。
-              if "struct selinux_state fake_state;" not in final_text:
+              # 用展开同目录 #include 后的文本判定，因为目录布局下 ksu_security_context_to_sid()
+              # 位于 selinux_hide_auto.c，被 selinux_hide.c 用 #include 合并进同一编译单元。
+              expanded_text = expand_local_includes(path)
+              if "struct selinux_state fake_state;" not in expanded_text:
                   absent = [
                       marker
                       for marker in ("backup_policydb", "backup_sidtab", "ksu_security_context_to_sid")
-                      if marker not in final_text
+                      if marker not in expanded_text
                   ]
                   if absent:
                       raise SystemExit(
@@ -1703,11 +1741,17 @@ jobs:
               if present:
                   raise SystemExit(f"{path} still has non-exported BakaSU SELinux symbols: {present}")
 
-              if (
-                  "void __nocfi security_compute_av_user_with_policy(" not in final_text
-                  and "void security_compute_av_user_with_policy(" not in final_text
-              ):
-                  raise SystemExit(f"{path} missing exported security_compute_av_user_with_policy()")
+              # 三个 _with_policy 只在旧布局里由本文件定义、并被上面的正则去掉 static。
+              # 目录布局 (2b558ca5+) 把它们留在 selinux_hide_auto.c 中保持 static，
+              # 上游自行编译通过；BakaSU 实际应用的 50_add 补丁也不引用这些符号
+              # （只有仅限 Official 的 10_enable 才引用），因此本文件没有该函数时
+              # 不应要求导出，否则会把正常的新布局判成失败。
+              if "security_compute_av_user_with_policy" in original:
+                  if (
+                      "void __nocfi security_compute_av_user_with_policy(" not in final_text
+                      and "void security_compute_av_user_with_policy(" not in final_text
+                  ):
+                      raise SystemExit(f"{path} missing exported security_compute_av_user_with_policy()")
 
           def patch_bakasu_rules(path):
               original = path.read_text()
@@ -1850,15 +1894,14 @@ jobs:
                       print("Injected missing SukiSU/BakaSU SUSFS static key definitions:", ", ".join(missing_true + missing_false))
 
               if variant == "BakaSU":
-                  selinux_hide_c = kernel_dir / "feature/selinux_hide.c"
+                  selinux_hide_c = resolve_bakasu_selinux_hide(kernel_dir)
                   rules_c = kernel_dir / "selinux/rules.c"
                   selinux_c = kernel_dir / "selinux/selinux.c"
-                  if not selinux_hide_c.exists():
-                      raise SystemExit(f"{kernel_dir} missing feature/selinux_hide.c")
                   if not rules_c.exists():
                       raise SystemExit(f"{kernel_dir} missing selinux/rules.c")
                   if not selinux_c.exists():
                       raise SystemExit(f"{kernel_dir} missing selinux/selinux.c")
+                  print(f"BakaSU selinux_hide 源码: {selinux_hide_c}")
                   patch_bakasu_selinux_hide(selinux_hide_c)
                   patch_bakasu_rules(rules_c)
                   patch_bakasu_selinux(selinux_c)

@@ -880,8 +880,15 @@ for kernel_dir in candidates:
             if anchor in text:
                 selinux_c.write_text(text.replace(anchor, anchor + block, 1))
 
-    selinux_hide_c = kernel_dir / "feature/selinux_hide.c"
-    if selinux_hide_c.exists():
+    # BakaSU 2b558ca5 (2026-11-22) 把 feature/selinux_hide.c 拆成了
+    # feature/selinux_hide/ 目录；两种布局都要处理，否则新布局会被静默跳过。
+    selinux_hide_c = None
+    for relative in ("feature/selinux_hide.c", "feature/selinux_hide/selinux_hide.c"):
+        candidate = kernel_dir / relative
+        if candidate.exists():
+            selinux_hide_c = candidate
+            break
+    if selinux_hide_c is not None:
         text = selinux_hide_c.read_text()
 
         if "#include <linux/jump_label.h>\n" not in text and "#include <linux/version.h>\n" in text:
