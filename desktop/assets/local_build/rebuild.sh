@@ -836,18 +836,27 @@ for kernel_dir in candidates:
         text = selinux_c.read_text()
         compat_symbols = [
             "ksu_selinux_hide_running",
-            "struct selinux_state fake_state",
             "struct selinux_policy *backup_sepolicy",
             "security_context_to_sid_with_policy",
             "security_sid_to_context_with_policy",
             "security_compute_av_user_with_policy",
         ]
+        # BakaSU fa12ffde (2026-10-10) 起删掉了 selinux_state.fake_state，改用
+        # backup_policydb / backup_sidtab + ksu_security_context_to_sid()。
+        # 新版树里 fake_state 本就不存在，若仍把它列为必需符号，会误判为「缺符号」
+        # 并注入下面的旧版 shim，与 selinux_hide.c 里的新接口定义重复而链接失败。
+        needs_fake_state = "struct selinux_state fake_state" not in tree_text and (
+            "backup_policydb" not in tree_text
+        )
+        if needs_fake_state:
+            compat_symbols.append("struct selinux_state fake_state")
         if not all(symbol in tree_text for symbol in compat_symbols):
             anchor = 'u32 ksu_file_sid __read_mostly = 0;\n'
+            fake_state_decl = "struct selinux_state fake_state;\n" if needs_fake_state else ""
             block = (
                 "\n/* ABK: simonpunk SUSFS SELinux hooks reference KernelSU selinux_hide globals. */\n"
                 "#ifdef CONFIG_KSU_SUSFS\n"
-                "struct selinux_state fake_state;\n"
+                + fake_state_decl +
                 "bool ksu_selinux_hide_running __read_mostly = false;\n"
                 "struct selinux_policy *backup_sepolicy;\n"
                 "#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)\n"
