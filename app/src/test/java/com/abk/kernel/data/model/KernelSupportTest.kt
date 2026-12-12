@@ -293,12 +293,14 @@ class KernelSupportTest {
 
         assertFalse(stable.useKpm)
         assertEquals("", stable.kpmPassword)
-        assertTrue(stable.cancelSusfs)
         assertFalse(custom.useKpm)
         assertEquals("", custom.kpmPassword)
-        assertTrue(custom.cancelSusfs)
         assertFalse(KernelSupport.isKpmSupported(BUILD_TARGET_GKI, KSU_VARIANT_BAKASU, KSU_BRANCH_STABLE))
-        assertFalse(KernelSupport.isSusfsSelectable(KSU_VARIANT_BAKASU))
+        // BakaSU can follow the upstream SUSFS patch set now, so the toggle must stay
+        // available and the user's choice must survive normalize().
+        assertTrue(KernelSupport.isSusfsSelectable(KSU_VARIANT_BAKASU))
+        assertFalse(stable.cancelSusfs)
+        assertFalse(custom.cancelSusfs)
     }
 
     @Test
@@ -476,5 +478,81 @@ class KernelSupportTest {
             listOf("2026-09"),
             KernelSupport.patchLevelOptions("android17", "6.18", "32")
         )
+    }
+
+    @Test
+    fun susfsSelectableCoversBakaSuButNotNoRootScheme() {
+        // Status 1 of 3: does the app consider this root scheme able to carry SUSFS?
+        assertTrue(KernelSupport.isSusfsSelectable(KSU_VARIANT_BAKASU))
+        assertTrue(KernelSupport.isSusfsSelectable(KSU_VARIANT_SUKISU))
+        assertTrue(KernelSupport.isSusfsSelectable(KSU_VARIANT_OFFICIAL))
+        // No root scheme means there is nothing for SUSFS to hook into.
+        assertFalse(KernelSupport.isSusfsSelectable(KSU_VARIANT_NONE))
+    }
+
+    @Test
+    fun susfsSelectableAcceptsLegacyBakaSuSpellings() {
+        // Persisted records may still carry the retired ReSukiSU spelling.
+        assertTrue(KernelSupport.isSusfsSelectable("ReSukiSU"))
+        assertTrue(KernelSupport.isSusfsSelectable("Baka-SU"))
+    }
+
+    @Test
+    fun normalizeKeepsBakaSuSusfsChoices() {
+        val enabled = KernelSupport.normalize(
+            KernelBuildConfig(
+                kernelsuVariant = KSU_VARIANT_BAKASU,
+                kernelsuBranch = KSU_BRANCH_LATEST,
+                cancelSusfs = false
+            )
+        )
+        assertFalse(enabled.cancelSusfs)
+
+        // A user who turned SUSFS off must stay off; we do not force it on either.
+        val disabled = KernelSupport.normalize(
+            KernelBuildConfig(
+                kernelsuVariant = KSU_VARIANT_BAKASU,
+                kernelsuBranch = KSU_BRANCH_LATEST,
+                cancelSusfs = true
+            )
+        )
+        assertTrue(disabled.cancelSusfs)
+    }
+
+    @Test
+    fun normalizeStillDisablesSusfsForNoRootScheme() {
+        val normalized = KernelSupport.normalize(
+            KernelBuildConfig(kernelsuVariant = KSU_VARIANT_NONE, cancelSusfs = false)
+        )
+        assertTrue(normalized.cancelSusfs)
+    }
+
+    @Test
+    fun susfsDisabledOnLinesTheWorkflowCannotPatch() {
+        // kernel-custom.yml refuses SUSFS on android17/6.18 regardless of variant.
+        assertFalse(KernelSupport.isSusfsSupportedForLine("android17", "6.18"))
+        assertTrue(KernelSupport.isSusfsSupportedForLine("android13", "5.15"))
+        assertTrue(KernelSupport.isSusfsSupportedForLine("android16", "6.12"))
+
+        val forced = KernelSupport.normalize(
+            KernelBuildConfig(
+                kernelsuVariant = KSU_VARIANT_BAKASU,
+                androidVersion = "android17",
+                kernelVersion = "6.18",
+                cancelSusfs = false
+            )
+        )
+        assertTrue(forced.cancelSusfs)
+    }
+
+    @Test
+    fun switchingVariantsReevaluatesSusfsAvailability() {
+        // Switching to BakaSU must expose the toggle, not keep it greyed out.
+        assertTrue(KernelSupport.isSusfsSelectable(KSU_VARIANT_SUKISU))
+        assertTrue(KernelSupport.isSusfsSelectable(KSU_VARIANT_BAKASU))
+        // Switching to no-root must take it away again.
+        assertFalse(KernelSupport.isSusfsSelectable(KSU_VARIANT_NONE))
+        // And switching back must restore it.
+        assertTrue(KernelSupport.isSusfsSelectable(KSU_VARIANT_BAKASU))
     }
 }
