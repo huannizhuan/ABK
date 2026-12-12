@@ -7194,7 +7194,14 @@ jobs:
           set -uo pipefail
           SUMMARY="kernel-config-summary.txt"
           CONFIG_OUTPUT=""
+          # 本步骤没有 working-directory，相对路径按仓库根解析；而内核是以
+          # O=$KERNEL_ROOT/out/<android>-<kernel>/common 做外部模块构建的，
+          # 所以要先按 KERNEL_ROOT 拼绝对路径找，再退回旧相对路径。
+          KROOT="${KERNEL_ROOT:-}"
           for candidate in \
+            "${KROOT:+$KROOT/}out/${{ inputs.android_version }}-${{ inputs.kernel_version }}/common/.config" \
+            "${KROOT:+$KROOT/}out/${{ inputs.android_version }}-${{ inputs.kernel_version }}/.config" \
+            "${KROOT:+$KROOT/}common/.config" \
             "out/${{ inputs.android_version }}-${{ inputs.kernel_version }}/common/.config" \
             "out/${{ inputs.android_version }}-${{ inputs.kernel_version }}/.config" \
             "common/.config"; do
