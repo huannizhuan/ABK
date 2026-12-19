@@ -2186,6 +2186,55 @@ jobs:
             exit 1
           fi
 
+          # 某些较新的内核树（如 LineageOS 设备树）在 vfs_statx 的 retry: 段引入了
+          # 额外的错误检查/标签改名，使 50_add 的「SUSFS 使用」hunk 上下文不匹配而被
+          # reject：此时 fname 声明已落地、使用未落地，-Wunused-variable 会让编译失败。
+          # 这里按「声明在、使用不在」自愈，把 retry: 段补成 SUSFS 版本。
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("fs/stat.c")
+          if not p.is_file():
+              raise SystemExit(0)
+          s = p.read_text()
+          if "struct filename *fname = NULL;" not in s:
+              raise SystemExit(0)
+          if "putname(fname);" in s:
+              raise SystemExit(0)
+          old = (
+              "retry:\n"
+              "\terror = user_path_at(dfd, filename, lookup_flags, &path);\n"
+              "\tif (error)\n"
+              "\t\tgoto out;\n"
+          )
+          new = (
+              "retry:\n"
+              "#ifdef CONFIG_KSU_SUSFS\n"
+              "\tfname = getname_flags(filename, lookup_flags, NULL);\n"
+              "\n"
+              "\tif (likely(susfs_is_current_proc_no_su()))\n"
+              "\t\tgoto orig_flow;\n"
+              "\n"
+              "\tif (static_branch_likely(&ksu_su_compat_enabled)) {\n"
+              "\t\tif (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))\n"
+              "\t\t\tksu_handle_stat(&dfd, &fname, &flags);\n"
+              "\t}\n"
+              "\n"
+              "orig_flow:\n"
+              "\terror = filename_lookup(dfd, fname, lookup_flags, &path, NULL);\n"
+              "\tputname(fname);\n"
+              "#else\n"
+              "\terror = user_path_at(dfd, filename, lookup_flags, &path);\n"
+              "#endif\n"
+              "\tif (error)\n"
+              "\t\tgoto out;\n"
+          )
+          if s.count(old) != 1:
+              print("::warning::fs/stat.c retry: 段与预期上下文不匹配，未自愈（请检查上游漂移）")
+              raise SystemExit(0)
+          p.write_text(s.replace(old, new))
+          print("已自愈 fs/stat.c 的 SUSFS statx 使用段")
+          PY
+
           if [ "$ABK_KSU_VARIANT" == "SukiSU" ] || [ "$ABK_KSU_VARIANT" == "BakaSU" ]; then
             SUSFS_C="./fs/susfs.c"
             if [ -f "$SUSFS_C" ] && grep -q '^static void susfs_run_sus_path_loop(' "$SUSFS_C"; then
