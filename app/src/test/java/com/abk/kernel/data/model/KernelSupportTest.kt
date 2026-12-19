@@ -9,22 +9,105 @@ import org.junit.Test
 class KernelSupportTest {
 
     @Test
-    fun normalizeKsuVariantFoldsRetiredResukisuAliasesIntoBakasu() {
-        listOf("ReSukiSU", "resukisu", "Re-SukiSU", " re-suki ").forEach { legacy ->
-            assertEquals(
-                "legacy alias <$legacy> should normalize to BakaSU",
-                KSU_VARIANT_BAKASU,
-                KernelSupport.normalizeKsuVariant(legacy, BUILD_TARGET_GKI),
-            )
-            assertEquals(
-                "legacy alias <$legacy> should normalize to BakaSU on OnePlus",
-                KSU_VARIANT_BAKASU,
-                KernelSupport.normalizeKsuVariant(legacy, BUILD_TARGET_ONEPLUS),
-            )
+    fun rootProvidersSurviveNormalizationForAllTargets() {
+        assertEquals(listOf("None", "NyaSU", "Official", "BakaSU", "SukiSU"), KernelSupport.ksuVariantOptions())
+        assertEquals(listOf("None", "NyaSU", "Official", "BakaSU", "SukiSU"), KernelSupport.onePlusKsuVariantOptions())
+        assertEquals(KSU_VARIANT_NONE, KernelBuildConfig().kernelsuVariant)
+
+        val previousImplementations = listOf(
+            "ReSukiSU",
+            "resukisu",
+            "Re-SukiSU",
+            " re-suki ",
+            "",
+            "unknown"
+        )
+        listOf(BUILD_TARGET_GKI, BUILD_TARGET_ONEPLUS, BUILD_TARGET_CUSTOM_SOURCE).forEach { target ->
+            KernelSupport.ksuVariantOptions().forEach { variant ->
+                assertEquals(variant, KernelSupport.normalizeKsuVariant(variant, target))
+            }
+            previousImplementations.forEach { previous ->
+                assertEquals(
+                    "$target: <$previous> must not survive the build-only-root removal",
+                    KSU_VARIANT_NONE,
+                    KernelSupport.normalizeKsuVariant(previous, target)
+                )
+                assertEquals(
+                    "$target: saved <${previous}> configuration must normalize to None",
+                    KSU_VARIANT_NONE,
+                    KernelSupport.normalize(
+                        KernelBuildConfig(
+                            buildTarget = target,
+                            sourceUrl = if (target == BUILD_TARGET_CUSTOM_SOURCE) "https://github.com/example/kernel.git" else "",
+                            sourceRef = if (target == BUILD_TARGET_CUSTOM_SOURCE) "main" else "",
+                            kernelsuVariant = previous
+                        )
+                    ).kernelsuVariant
+                )
+            }
         }
-        // The retired spelling must not be mistaken for the current BakaSU option itself.
+        // Legacy spellings are still detected for migration diagnostics, even though they
+        // can no longer select a build implementation.
         assertFalse(KernelSupport.isDeprecatedKsuVariantAlias(KSU_VARIANT_BAKASU))
         assertTrue(KernelSupport.isDeprecatedKsuVariantAlias("ReSukiSU"))
+    }
+
+    @Test
+    fun normalizeKeepsNyaSuRepositoriesAsTrimmedDistinctOrderedLines() {
+        val normalized = KernelSupport.normalize(
+            KernelBuildConfig(
+                kernelsuVariant = KSU_VARIANT_NYASU,
+                nyasuModules = listOf(
+                    " https://github.com/example/one ",
+                    "",
+                    "https://github.com/example/two",
+                    "https://github.com/example/one",
+                    "   "
+                )
+            )
+        )
+
+        assertEquals(KSU_VARIANT_NYASU, normalized.kernelsuVariant)
+        assertEquals(
+            listOf("https://github.com/example/one", "https://github.com/example/two"),
+            normalized.nyasuModules
+        )
+    }
+
+    @Test
+    fun onlySupportedBuildModulesReturnFromSavedConfiguration() {
+        val normalized = KernelSupport.normalize(
+            KernelBuildConfig(
+                androidVersion = "android14",
+                kernelVersion = "6.1",
+                useZram = true,
+                useDdk = true,
+                useNtsync = true,
+                useNetworking = true,
+                useRekernel = true,
+                useKpm = true,
+                cancelSusfs = false,
+                virtualizationSupport = "678",
+                suppOp = true,
+                zramFullAlgo = true,
+                zramExtraAlgos = "lz4,zstd",
+                kpmPassword = "old-root-password"
+            )
+        )
+
+        assertFalse(normalized.useDdk)
+        assertTrue(normalized.useNtsync)
+        assertTrue(normalized.useNetworking)
+        assertTrue(normalized.useRekernel)
+        assertFalse(normalized.useKpm)
+        assertTrue(normalized.cancelSusfs)
+        assertEquals("678", normalized.virtualizationSupport)
+        assertTrue(normalized.suppOp)
+        assertFalse(KernelSupport.normalize(normalized.copy(buildTarget = BUILD_TARGET_ONEPLUS)).suppOp)
+        assertFalse(KernelSupport.normalize(normalized.copy(buildTarget = BUILD_TARGET_CUSTOM_SOURCE)).suppOp)
+        assertTrue(normalized.zramFullAlgo)
+        assertEquals("", normalized.zramExtraAlgos)
+        assertEquals("", normalized.kpmPassword)
     }
 
     @Test
@@ -62,6 +145,10 @@ class KernelSupportTest {
         assertNull(KernelSupport.inferRuntimeKsuFamily(""))
         assertNull(KernelSupport.inferRuntimeKsuFamily("KernelSU"))
         assertNull(KernelSupport.inferRuntimeKsuFamily("31500"))
+        assertEquals(KSU_VARIANT_BAKASU, KernelSupport.inferRuntimeKsuFamily(
+            "v4.2.0-rc3-ee6f4c6d-dirty · kernel 35308 · Tracepoint"))
+        assertNull(KernelSupport.inferRuntimeKsuFamily("v4.2.0-rc3-deadbeef · kernel 35308"))
+        assertNull(KernelSupport.inferRuntimeKsuFamily("kernel 35308"))
     }
 
     @Test
@@ -102,12 +189,7 @@ class KernelSupportTest {
                 useKpm = true,
                 cancelSusfs = false,
                 kpmPassword = "secret",
-                virtualizationSupport = "678",
-                customExternalModules = listOf(
-                    CustomExternalModule("  ", "before_build"),
-                    CustomExternalModule(" https://github.com/example/module.git ", "before-build"),
-                    CustomExternalModule("https://github.com/example/module.git", "before_build")
-                )
+                virtualizationSupport = "678"
             )
         )
 
@@ -120,15 +202,11 @@ class KernelSupportTest {
         assertFalse(normalized.useKpm)
         assertTrue(normalized.cancelSusfs)
         assertEquals("", normalized.kpmPassword)
-        assertEquals("on", normalized.virtualizationSupport)
-        assertEquals(
-            listOf(CustomExternalModule("https://github.com/example/module.git", CustomExternalModuleStage.BEFORE_BUILD)),
-            normalized.customExternalModules
-        )
+        assertEquals("off", normalized.virtualizationSupport)
     }
 
     @Test
-    fun normalizePreservesCustomKsuBranchAndTrimsCustomRef() {
+    fun normalizeUsesPinnedProviderInsteadOfCustomRef() {
         val normalized = KernelSupport.normalize(
             KernelBuildConfig(
                 kernelsuVariant = KSU_VARIANT_SUKISU,
@@ -137,8 +215,9 @@ class KernelSupportTest {
             )
         )
 
-        assertEquals(KSU_BRANCH_CUSTOM, normalized.kernelsuBranch)
-        assertEquals("feature:5", normalized.customRef)
+        assertEquals(KSU_VARIANT_SUKISU, normalized.kernelsuVariant)
+        assertEquals(KSU_BRANCH_STABLE, normalized.kernelsuBranch)
+        assertEquals("", normalized.customRef)
     }
 
     @Test
@@ -180,9 +259,7 @@ class KernelSupportTest {
                 onePlusDeviceManifest = "oneplus_ace5_ultra_b",
                 onePlusUseProxyOptimization = true,
                 useKpm = true,
-                useDdk = true,
-                useCustomExternalModules = true,
-                customExternalModules = listOf(CustomExternalModule("https://github.com/example/module"))
+                useDdk = true
             )
         )
 
@@ -195,7 +272,6 @@ class KernelSupportTest {
         assertFalse(normalized.onePlusUseProxyOptimization)
         assertFalse(normalized.useKpm)
         assertFalse(normalized.useDdk)
-        assertTrue(normalized.customExternalModules.isEmpty())
     }
 
     @Test
@@ -271,7 +347,7 @@ class KernelSupportTest {
     }
 
     @Test
-    fun normalizeDisablesKpmAndSusfsForBakasuOnAllBranches() {
+    fun normalizeDisablesKpmButKeepsSusfsForBakasuOnAllBranches() {
         val stable = KernelSupport.normalize(
             KernelBuildConfig(
                 kernelsuVariant = KSU_VARIANT_BAKASU,
@@ -304,7 +380,7 @@ class KernelSupportTest {
     }
 
     @Test
-    fun normalizeKeepsKpmAndSusfsForSukisu() {
+    fun normalizeDisablesKpmButKeepsSusfsForPreviouslySelectedSukisu() {
         val normalized = KernelSupport.normalize(
             KernelBuildConfig(
                 kernelsuVariant = KSU_VARIANT_SUKISU,
@@ -315,10 +391,11 @@ class KernelSupportTest {
             )
         )
 
-        assertTrue(normalized.useKpm)
-        assertEquals("secret", normalized.kpmPassword)
+        assertEquals(KSU_VARIANT_SUKISU, normalized.kernelsuVariant)
+        assertFalse(normalized.useKpm)
+        assertEquals("", normalized.kpmPassword)
         assertFalse(normalized.cancelSusfs)
-        assertTrue(KernelSupport.isKpmSupported(BUILD_TARGET_GKI, KSU_VARIANT_SUKISU, KSU_BRANCH_STABLE))
+        assertFalse(KernelSupport.isKpmSupported(BUILD_TARGET_GKI, KSU_VARIANT_SUKISU, KSU_BRANCH_STABLE))
         assertTrue(KernelSupport.isSusfsSelectable(KSU_VARIANT_SUKISU))
         assertTrue(KernelSupport.isSusfsSelectable(KSU_VARIANT_OFFICIAL))
     }
@@ -400,7 +477,7 @@ class KernelSupportTest {
     }
 
     @Test
-    fun normalizePreservesSusfsPreferenceOnAndroid17Kernel618() {
+    fun normalizeDisablesSusfsWithoutRootOnAndroid17Kernel618() {
         val normalized = KernelSupport.normalize(
             KernelBuildConfig(
                 androidVersion = "android17",
@@ -417,13 +494,13 @@ class KernelSupportTest {
         assertEquals("6.18", normalized.kernelVersion)
         assertEquals("32", normalized.subLevel)
         assertEquals("2026-09", normalized.osPatchLevel)
-        assertFalse(normalized.cancelSusfs)
+        assertTrue(normalized.cancelSusfs)
 
         val back = KernelSupport.normalize(
             normalized.copy(androidVersion = "android16", kernelVersion = "6.12")
         )
         assertEquals("android16", back.androidVersion)
-        assertFalse(back.cancelSusfs)
+        assertTrue(back.cancelSusfs)
     }
 
     @Test
@@ -435,7 +512,7 @@ class KernelSupportTest {
     }
 
     @Test
-    fun normalizeKeepsSusfsSelectableOnAndroid16Kernel612() {
+    fun normalizeKeepsSusfsOnAndroid16Kernel612() {
         val normalized = KernelSupport.normalize(
             KernelBuildConfig(
                 androidVersion = "android16",
@@ -450,7 +527,6 @@ class KernelSupportTest {
         assertEquals("6.12", normalized.kernelVersion)
         assertEquals("69", normalized.subLevel)
         assertEquals("2026-03", normalized.osPatchLevel)
-        // 6.12 不受 6.18 门控影响
         assertFalse(normalized.cancelSusfs)
     }
 
@@ -488,13 +564,6 @@ class KernelSupportTest {
         assertTrue(KernelSupport.isSusfsSelectable(KSU_VARIANT_OFFICIAL))
         // No root scheme means there is nothing for SUSFS to hook into.
         assertFalse(KernelSupport.isSusfsSelectable(KSU_VARIANT_NONE))
-    }
-
-    @Test
-    fun susfsSelectableAcceptsLegacyBakaSuSpellings() {
-        // Persisted records may still carry the retired ReSukiSU spelling.
-        assertTrue(KernelSupport.isSusfsSelectable("ReSukiSU"))
-        assertTrue(KernelSupport.isSusfsSelectable("Baka-SU"))
     }
 
     @Test

@@ -11,7 +11,7 @@ SCRIPT_PATH = ROOT / ".github" / "scripts" / "patch-ksud-uapi-compat.py"
 
 SUKISU_URL = "https://github.com/SukiSU-Ultra/SukiSU-Ultra.git"
 
-MARKER = "ABK backward-compatible uapi check"
+MARKER = "ABK UAPI mismatch warning"
 
 ORIGINAL = """pub fn ensure_uapi_version_matched() -> anyhow::Result<()> {
     let kernel_uapi = get_info().uapi_version;
@@ -32,12 +32,9 @@ class PatchKsudUapiCompatTests(unittest.TestCase):
 
     The app always bundles ksud built from SukiSU-Ultra main (build-abk-app.yml), but
     the kernels this project builds pin specific, often older, KernelSU/SukiSU/BakaSU
-    commits (resolve-ksu-ref.sh). Every UAPI bump upstream has made so far only adds
-    new commands/fields -- see the comment above PATCHED in the script itself -- so a
-    newer ksud talking to an older kernel is safe; it just won't exercise the newer
-    bits. This patch relaxes the exact-match gate to that one-directional tolerance
-    without touching the case upstream still should guard: a kernel newer than this
-    ksud build, which may expect behavior this build predates.
+    commits (root-providers). A UAPI mismatch should be visible but must not make ksud
+    unusable for older kernels, so the exact-match bail is replaced by a warning while
+    keeping the command's normal success path.
     """
 
     def _run(self, tmp: pathlib.Path, source: str):
@@ -73,14 +70,14 @@ class PatchKsudUapiCompatTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(MARKER, patched)
-            self.assertIn("if kernel_uapi > userspace_uapi {", patched)
-            self.assertIn("if kernel_uapi != userspace_uapi {", patched)
             self.assertIn(
-                'UAPI version mismatch: kernel={kernel_uapi}, ksud={userspace_uapi}. Please update KernelSU!',
+                'log::warn!("[ABK] ABK UAPI mismatch warning: kernel={kernel_uapi}, ksud={userspace_uapi}")',
                 patched,
             )
+            self.assertIn("if kernel_uapi != userspace_uapi {", patched)
             # The original gate bailed as soon as the two values merely differed --
-            # that unconditional form must be gone, not just supplemented.
+            # that hard-failure form must be gone, not just supplemented.
+            self.assertNotIn("bail!(", patched)
             self.assertNotIn(ORIGINAL, patched)
 
     def test_idempotent_second_run_is_noop(self):
@@ -122,13 +119,13 @@ class PatchKsudUapiCompatTests(unittest.TestCase):
             self.assertIn("ksucalls.rs", result.stderr)
             self.assertIn("not found", result.stderr)
 
-    def test_patched_function_compiles_and_behaves_per_direction(self):
+    def test_patched_function_compiles_and_warns_on_mismatch(self):
         """Exercise the actual generated Rust, not just its text shape.
 
         String assertions can't catch a brace-nesting slip that still produces
         plausible-looking text. This compiles the patched function standalone against
-        stub get_info()/uapi_version() and checks all three directions: kernel older
-        (continues), equal (continues silently), kernel newer (still bails).
+        stub get_info()/uapi_version() and checks that any mismatch only warns while
+        equal versions stay silent.
         """
         if not shutil.which("rustc"):
             self.skipTest("rustc not available")
@@ -148,12 +145,16 @@ class PatchKsudUapiCompatTests(unittest.TestCase):
             "macro_rules! bail {\n"
             "    ($($arg:tt)*) => { return Err(format!($($arg)*)) };\n"
             "}\n\n"
+            "macro_rules! warn {\n"
+            "    ($($arg:tt)*) => { println!(\"WARN: {}\", format!($($arg)*)) };\n"
+            "}\n\n"
             "struct Info { uapi_version: u32 }\n\n"
             "fn get_info() -> Info {\n"
             "    Info { uapi_version: std::env::var(\"TEST_KERNEL_UAPI\").unwrap().parse().unwrap() }\n"
             "}\n\n"
             "const fn uapi_version() -> u32 { 5 }\n\n"
             + func_body.replace("anyhow::Result<()>", "Result<(), String>")
+                .replace("log::warn!", "warn!")
             + "\n"
             "fn main() {\n"
             "    match ensure_uapi_version_matched() {\n"
@@ -171,12 +172,12 @@ class PatchKsudUapiCompatTests(unittest.TestCase):
         self.assertEqual(compile_result.returncode, 0, compile_result.stderr)
 
         cases = {
-            "0": "OK",  # legacy pre-versioning kernel: still tolerated
-            "2": "OK",  # older real UAPI version: now tolerated (this bug report)
-            "5": "OK",  # exact match: unaffected happy path
-            "6": "ERR",  # kernel newer than this ksud build: still refused
+            "0": True,  # legacy pre-versioning kernel: warns but continues
+            "2": True,  # older real UAPI version: warns but continues (this bug report)
+            "5": False,  # exact match: unaffected happy path
+            "6": True,  # kernel newer than this ksud build: warns but continues
         }
-        for kernel_uapi, expected_prefix in cases.items():
+        for kernel_uapi, warned in cases.items():
             with self.subTest(kernel_uapi=kernel_uapi):
                 run_result = subprocess.run(
                     [str(harness_bin)],
@@ -185,8 +186,10 @@ class PatchKsudUapiCompatTests(unittest.TestCase):
                     env={"TEST_KERNEL_UAPI": kernel_uapi, "PATH": "/usr/bin:/bin"},
                 )
                 self.assertEqual(run_result.returncode, 0, run_result.stderr)
-                self.assertTrue(
-                    run_result.stdout.startswith(expected_prefix),
+                self.assertTrue(run_result.stdout.strip().endswith("OK"))
+                self.assertEqual(
+                    "WARN: [ABK] ABK UAPI mismatch warning" in run_result.stdout,
+                    warned,
                     f"kernel_uapi={kernel_uapi}: {run_result.stdout!r}",
                 )
 

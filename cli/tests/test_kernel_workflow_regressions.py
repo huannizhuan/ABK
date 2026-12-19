@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "build.yml"
 REF_SCRIPT_PATH = ROOT / ".github" / "scripts" / "resolve-ksu-ref.sh"
 KSU_COMPAT_PATH = ROOT / ".github" / "scripts" / "ensure-ksu-compat.py"
+KERNEL_OPERATIONS = ROOT / ".github" / "scripts" / "kernel-operations"
 
 
 class KernelWorkflowRegressionTests(unittest.TestCase):
@@ -27,14 +28,18 @@ class KernelWorkflowRegressionTests(unittest.TestCase):
         cls.ksu_compat = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.ksu_compat)
 
-    def test_sukisu_setup_accepts_resolved_bare_sha(self):
-        block = self._step_run_block("添加 KernelSU")
-        case = block.split('"SukiSU")', 1)[1].split('"BakaSU")', 1)[0]
+    def test_sukisu_provider_pin_is_verified(self):
+        properties = (ROOT / "root-providers" / "sukisu" / "module.prop").read_text(encoding="utf-8")
+        self.assertRegex(properties, r"(?m)^rootRepository=https://")
+        self.assertRegex(properties, r"(?m)^rootCommit=[0-9a-f]{40}$")
+        self.assertIn("abkVariant=SukiSU", properties)
 
-        self.assertIn('requested_ref="$BRANCH"', case)
-        self.assertNotIn('${BRANCH#-s }', case)
-        self.assertIn('bash "$setup_script" "$requested_ref"', case)
-        self.assertIn('requested_head="$(git -C KernelSU rev-parse', case)
+        checkout = (ROOT / ".github" / "scripts" / "prepare-nyasu-build.py").read_text(encoding="utf-8")
+        checkout = checkout.split("def checkout_provider(", 1)[1].split("\ndef ", 1)[0]
+        self.assertIn('re.fullmatch("[a-f0-9]{40}", commit)', checkout)
+        self.assertIn('git(destination, "checkout", "-B", "main", commit)', checkout)
+        self.assertIn('git(destination, "rev-parse", "HEAD").strip() != commit', checkout)
+        self.assertIn("源码版本不匹配", checkout)
 
     def test_development_refs_are_reachable_successful_main_builds(self):
         expected = {
@@ -117,7 +122,7 @@ class KernelWorkflowRegressionTests(unittest.TestCase):
             )
 
     def test_android12_ntsync_compat_filters_incompatible_lockdep_hunk(self):
-        block = self._step_run_block("应用 NTsync 补丁")
+        block = (KERNEL_OPERATIONS / "ntsync.sh").read_text(encoding="utf-8")
         self.assertIn("apply_android12_ntsync_compat", block)
         self.assertIn('source.find("@@ -305,25 +310,29")', block)
         self.assertIn('source.find("@@ -5308,13 +5309,13")', block)
@@ -146,13 +151,6 @@ class KernelWorkflowRegressionTests(unittest.TestCase):
         self.assertNotIn('[[ "$ABK_KSU_VARIANT" == "Official" ]]', statfs_repair)
         self.assertIn("fix_fdinfo_declarations", block)
         self.assertIn('declarations.append("\\tstruct mount *mnt;\\n")', block)
-
-    def test_sukisu_post_exec_wrapper_installs_su_session_fd(self):
-        block = self._step_run_block("最终修复 SukiSU/BakaSU 源码兼容")
-        self.assertIn("ensure_post_execveat_wrapper", block)
-        self.assertIn('#include "supercall/supercall.h"', block)
-        self.assertIn("int ksu_handle_post_execveat_sucompat(", block)
-        self.assertIn("(void)ksu_install_su_fd();", block)
 
     def test_official_post_exec_wrapper_is_preserved_after_rewrite(self):
         block = self._step_run_block("修复 Official SUSFS 源码兼容")
@@ -187,7 +185,7 @@ class KernelWorkflowRegressionTests(unittest.TestCase):
 
     def test_android16_uses_native_ntsync_source(self):
         # android16-6.12 与 android17-6.18 都自带原生 ntsync.c 与 UAPI，基础补丁不再应用。
-        block = self._step_run_block("应用 NTsync 补丁")
+        block = (KERNEL_OPERATIONS / "ntsync.sh").read_text(encoding="utf-8")
         self.assertIn(
             'if [[ "$ABK_ANDROID_VERSION" == "android16" && "$ABK_KERNEL_VERSION" == "6.12" ]]',
             block,
@@ -200,7 +198,7 @@ class KernelWorkflowRegressionTests(unittest.TestCase):
         self.assertIn('NTsync 基础源码已由 $', block)
 
     def test_android14_builtin_ntsync_does_not_require_symbol_export(self):
-        block = self._step_run_block("应用 NTsync 补丁")
+        block = (KERNEL_OPERATIONS / "ntsync.sh").read_text(encoding="utf-8")
         self.assertNotIn("EXPORT_SYMBOL", block)
         self.assertNotIn("拒绝启用 CONFIG_NTSYNC", block)
         self.assertIn("ensure_defconfig_value CONFIG_NTSYNC y", block)
