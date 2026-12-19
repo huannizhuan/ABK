@@ -161,6 +161,7 @@ jobs:
           SOURCE_DEVICE_LABEL: ${{ inputs.device_label }}
           KERNEL_VERSION_OVERRIDE: ${{ fromJSON(inputs.version_overrides).kernel_version_override }}
           OS_PATCH_LEVEL: ${{ fromJSON(inputs.version_overrides).os_patch_level }}
+          SOURCE_MODE: custom_git
         run: |
           set -euo pipefail
 
@@ -230,10 +231,14 @@ jobs:
 
           android_version="$(grep '^android_version=' "$GITHUB_OUTPUT" | tail -n1 | cut -d= -f2-)"
           kernel_version="$(grep '^kernel_version=' "$GITHUB_OUTPUT" | tail -n1 | cut -d= -f2-)"
-          manifest_ref="common-${android_version}-${kernel_version}-${OS_PATCH_LEVEL}"
-          if ! git ls-remote --exit-code --heads https://android.googlesource.com/kernel/manifest "refs/heads/$manifest_ref" >/dev/null; then
-            echo "::error::AOSP manifest 不存在精确分支 $manifest_ref；不会自动改用其他月份。"
-            exit 1
+          # AOSP manifest 分支只在 GKI 路径使用；custom_git 源码由 checkout-custom-source.sh
+          # 直接克隆进 common/，不经过 repo manifest，故此处不应再要求 manifest 分支存在。
+          if [ "$SOURCE_MODE" != "custom_git" ]; then
+            manifest_ref="common-${android_version}-${kernel_version}-${OS_PATCH_LEVEL}"
+            if ! git ls-remote --exit-code --heads https://android.googlesource.com/kernel/manifest "refs/heads/$manifest_ref" >/dev/null; then
+              echo "::error::AOSP manifest 不存在精确分支 $manifest_ref；不会自动改用其他月份。"
+              exit 1
+            fi
           fi
 
           git config --global --unset-all http.https://github.com/.extraheader || true
