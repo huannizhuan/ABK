@@ -69,7 +69,21 @@
       "op": "replace",
       "path": "KernelSU/kernel/manager/apk_sign.c",
       "old": "    return true;\n}\n\nstatic bool check_block(struct file *fp, loff_t *pos, loff_t block_end, u8 *matched_index)\n{\n    u8 i;\n    apk_sign_key_t sign_key;\n    loff_t signers_end, signer_end, signed_data_end, digests_end, certificates_end;\n    bool signature_valid = false;\n    u32 certificate_size;\n\n    // v2 block: signers sequence -> first signer -> signed data -> digests\n",
-      "new": "    return true;\n}\n\nstatic bool check_block(struct file *fp, loff_t *pos, loff_t block_end, u8 *matched_index, bool abk)\n{\n\n    loff_t signers_end, signer_end, signed_data_end, digests_end, certificates_end;\n\n    u32 certificate_size;\n\n    // v2 block: signers sequence -> first signer -> signed data -> digests\n"
+      "new": "    return true;\n}\n\nstatic bool check_block(struct file *fp, loff_t *pos, loff_t block_end, u8 *matched_index, bool abk)\n{\n\n    loff_t signers_end, signer_end, signed_data_end, digests_end, certificates_end;\n\n    u32 certificate_size;\n\n    // v2 block: signers sequence -> first signer -> signed data -> digests\n",
+      "unless": {
+        "file": "kernel/manager/apk_sign.c",
+        "contains": "253 deprecated"
+      }
+    },
+    {
+      "op": "replace",
+      "path": "KernelSU/kernel/manager/apk_sign.c",
+      "old": "    return true;\n}\n\nstatic bool check_block(struct file *fp, loff_t *pos, loff_t block_end, u8 *matched_index)\n{\n    u8 i;\n    apk_sign_key_t sign_key;\n    loff_t signers_end, signer_end, signed_data_end, digests_end, certificates_end;\n    bool signature_valid = false;\n    u32 certificate_size;\n\n    // v2 block: signers sequence -> first signer -> signed data -> digests\n",
+      "new": "    return true;\n}\n\nstatic bool check_block(struct file *fp, loff_t *pos, loff_t block_end, u8 *matched_index, bool abk)\n{\n    u8 i;\n    apk_sign_key_t sign_key;\n    loff_t signers_end, signer_end, signed_data_end, digests_end, certificates_end;\n    bool signature_valid = false;\n    u32 certificate_size;\n\n    // v2 block: signers sequence -> first signer -> signed data -> digests\n",
+      "when": {
+        "file": "kernel/manager/apk_sign.c",
+        "contains": "253 deprecated"
+      }
     },
     {
       "op": "replace",

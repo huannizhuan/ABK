@@ -761,6 +761,7 @@ def test_provider_policy_requires_matching_reviewed_module(tmp_path):
     ("BakaSU", [
         "#ifdef KSU_MANAGER_PACKAGE",
         "253 reserved for ksu toolkit",
+        "253 deprecated",
     ]),
 ])
 def test_provider_patchpacks_select_manager_architectures(variant, markers):
