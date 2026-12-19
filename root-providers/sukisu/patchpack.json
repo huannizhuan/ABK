@@ -5,7 +5,21 @@
       "op": "replace",
       "path": "KernelSU/kernel/manager/apk_sign.h",
       "old": "#define KSU_APK_CERT_MAX_SIZE 8192U\n\nbool is_manager_apk(char *path);\nbool ksu_check_apk_signature(char *path, unsigned int size, const char *hash);\nint get_pkg_from_apk_dir_path(char *pkg, const char *path);\n\n",
-      "new": "#define KSU_APK_CERT_MAX_SIZE 8192U\n\nbool is_manager_apk(char *path);\nbool abk_release_apk(char *path);\nbool ksu_check_apk_signature(char *path, unsigned int size, const char *hash);\nint get_pkg_from_apk_dir_path(char *pkg, const char *path);\n\n"
+      "new": "#define KSU_APK_CERT_MAX_SIZE 8192U\n\nbool is_manager_apk(char *path);\nbool abk_release_apk(char *path);\nbool ksu_check_apk_signature(char *path, unsigned int size, const char *hash);\nint get_pkg_from_apk_dir_path(char *pkg, const char *path);\n\n",
+      "when": {
+        "file": "kernel/manager/apk_sign.h",
+        "contains": "KSU_APK_CERT_MAX_SIZE"
+      }
+    },
+    {
+      "op": "replace",
+      "path": "KernelSU/kernel/manager/apk_sign.h",
+      "old": "\nbool is_manager_apk(char *path);\nbool ksu_check_apk_signature(char *path, unsigned int size, const char *hash);\nint get_pkg_from_apk_dir_path(char *pkg, const char *path);\n",
+      "new": "\nbool is_manager_apk(char *path);\nbool abk_release_apk(char *path);\nbool ksu_check_apk_signature(char *path, unsigned int size, const char *hash);\nint get_pkg_from_apk_dir_path(char *pkg, const char *path);\n",
+      "unless": {
+        "file": "kernel/manager/apk_sign.h",
+        "contains": "KSU_APK_CERT_MAX_SIZE"
+      }
     },
     {
       "op": "replace",
@@ -65,7 +79,21 @@
       "op": "replace",
       "path": "KernelSU/kernel/manager/throne_tracker.c",
       "old": "    return exist;\n}\n\nvoid track_throne(bool prune_only)\n{\n    mutex_lock(&throne_tracker_mutex);\n",
-      "new": "    return exist;\n}\n\nstatic void abk_refresh_identity(struct list_head *packages)\n{\n    struct uid_data *entry;\n    uid_t next = KSU_INVALID_APPID;\n    bool changed;\n\n    if (packages) {\n        list_for_each_entry (entry, packages, list) {\n            if (strcmp(entry->package, \"com.abk.kernel\"))\n                continue;\n            if (entry->uid >= 10000 && entry->uid < 20000 &&\n                search_manager(\"/data/app\", 2, packages, true))\n                next = entry->uid;\n            break;\n        }\n    }\n    mutex_lock(&ksu_uid_policy_mutex);\n    changed = READ_ONCE(abk_manager_appid) != next;\n    if (changed) {\n        WRITE_ONCE(abk_manager_appid, next);\n        ksu_uid_policy_changed();\n    }\n    mutex_unlock(&ksu_uid_policy_mutex);\n    if (changed)\n        ksu_uid_policy_notify();\n}\n\nvoid track_throne(bool prune_only)\n{\n    mutex_lock(&throne_tracker_mutex);\n"
+      "new": "    return exist;\n}\n\nstatic void abk_refresh_identity(struct list_head *packages)\n{\n    struct uid_data *entry;\n    uid_t next = KSU_INVALID_APPID;\n    bool changed;\n\n    if (packages) {\n        list_for_each_entry (entry, packages, list) {\n            if (strcmp(entry->package, \"com.abk.kernel\"))\n                continue;\n            if (entry->uid >= 10000 && entry->uid < 20000 &&\n                search_manager(\"/data/app\", 2, packages, true))\n                next = entry->uid;\n            break;\n        }\n    }\n    mutex_lock(&ksu_uid_policy_mutex);\n    changed = READ_ONCE(abk_manager_appid) != next;\n    if (changed) {\n        WRITE_ONCE(abk_manager_appid, next);\n        ksu_uid_policy_changed();\n    }\n    mutex_unlock(&ksu_uid_policy_mutex);\n    if (changed)\n        ksu_uid_policy_notify();\n}\n\nvoid track_throne(bool prune_only)\n{\n    mutex_lock(&throne_tracker_mutex);\n",
+      "when": {
+        "file": "kernel/manager/throne_tracker.c",
+        "contains": "ksu_uid_policy_mutex"
+      }
+    },
+    {
+      "op": "replace",
+      "path": "KernelSU/kernel/manager/throne_tracker.c",
+      "old": "    return exist;\n}\n\nvoid track_throne(bool prune_only)\n{\n    mutex_lock(&throne_tracker_mutex);\n",
+      "new": "    return exist;\n}\n\nstatic void abk_refresh_identity(struct list_head *packages)\n{\n    struct uid_data *entry;\n    uid_t next = KSU_INVALID_APPID;\n\n    if (packages) {\n        list_for_each_entry (entry, packages, list) {\n            if (strcmp(entry->package, \"com.abk.kernel\"))\n                continue;\n            if (entry->uid >= 10000 && entry->uid < 20000 &&\n                search_manager(\"/data/app\", 2, packages, true))\n                next = entry->uid;\n            break;\n        }\n    }\n    WRITE_ONCE(abk_manager_appid, next);\n}\n\nvoid track_throne(bool prune_only)\n{\n    mutex_lock(&throne_tracker_mutex);\n",
+      "unless": {
+        "file": "kernel/manager/throne_tracker.c",
+        "contains": "ksu_uid_policy_mutex"
+      }
     },
     {
       "op": "replace",
@@ -119,13 +147,31 @@
       "op": "replace",
       "path": "KernelSU/kernel/manager/throne_tracker.c",
       "old": "\nstatic DEFINE_MUTEX(throne_tracker_mutex);\n\nuid_t ksu_manager_appid = KSU_INVALID_APPID;\n\nvoid ksu_set_manager_appid(uid_t appid)\n",
-      "new": "\nstatic DEFINE_MUTEX(throne_tracker_mutex);\n\nuid_t abk_manager_appid = KSU_INVALID_APPID;\nuid_t ksu_manager_appid = KSU_INVALID_APPID;\n\nvoid ksu_set_manager_appid(uid_t appid)\n"
+      "new": "\nstatic DEFINE_MUTEX(throne_tracker_mutex);\n\nuid_t abk_manager_appid = KSU_INVALID_APPID;\nuid_t ksu_manager_appid = KSU_INVALID_APPID;\n\nvoid ksu_set_manager_appid(uid_t appid)\n",
+      "when": {
+        "file": "kernel/manager/throne_tracker.c",
+        "contains": "void ksu_set_manager_appid(uid_t appid)\n{"
+      }
+    },
+    {
+      "op": "replace",
+      "path": "KernelSU/kernel/manager/throne_tracker.c",
+      "old": "static DEFINE_MUTEX(throne_tracker_mutex);\n\nuid_t ksu_manager_appid = KSU_INVALID_APPID;\n",
+      "new": "static DEFINE_MUTEX(throne_tracker_mutex);\n\nuid_t abk_manager_appid = KSU_INVALID_APPID;\nuid_t ksu_manager_appid = KSU_INVALID_APPID;\n",
+      "unless": {
+        "file": "kernel/manager/throne_tracker.c",
+        "contains": "void ksu_set_manager_appid(uid_t appid)\n{"
+      }
     },
     {
       "op": "replace",
       "path": "KernelSU/kernel/policy/allowlist.c",
       "old": "    }\n    cmd->generation = ksu_uid_policy_generation();\n    cmd->count = count;\n    cmd->manager_appid = ksu_get_manager_appid();\n    cmd->default_umount_modules = default_uid_policy_umount();\n    mutex_unlock(&ksu_uid_policy_mutex);\n\n",
-      "new": "    }\n    cmd->generation = ksu_uid_policy_generation();\n    cmd->count = count;\n    cmd->manager_appid = is_manager() ? current_uid().val % KSU_PER_USER_RANGE : ksu_get_manager_appid();\n    cmd->default_umount_modules = default_uid_policy_umount();\n    mutex_unlock(&ksu_uid_policy_mutex);\n\n"
+      "new": "    }\n    cmd->generation = ksu_uid_policy_generation();\n    cmd->count = count;\n    cmd->manager_appid = is_manager() ? current_uid().val % KSU_PER_USER_RANGE : ksu_get_manager_appid();\n    cmd->default_umount_modules = default_uid_policy_umount();\n    mutex_unlock(&ksu_uid_policy_mutex);\n\n",
+      "when": {
+        "file": "kernel/policy/allowlist.c",
+        "contains": "ksu_get_uid_policy_snapshot"
+      }
     },
     {
       "op": "replace",
@@ -137,7 +183,11 @@
       "op": "replace",
       "path": "KernelSU/kernel/policy/allowlist.c",
       "old": "\nstatic bool uid_policy_should_umount(uid_t uid, const struct app_profile *profile)\n{\n    if (likely(ksu_is_manager_appid_valid()) && unlikely(ksu_get_manager_appid() == uid % PER_USER_RANGE)) {\n        // we should not umount on manager!\n        return false;\n    }\n",
-      "new": "\nstatic bool uid_policy_should_umount(uid_t uid, const struct app_profile *profile)\n{\n    if (unlikely(is_uid_manager(uid))) {\n        // we should not umount on manager!\n        return false;\n    }\n"
+      "new": "\nstatic bool uid_policy_should_umount(uid_t uid, const struct app_profile *profile)\n{\n    if (unlikely(is_uid_manager(uid))) {\n        // we should not umount on manager!\n        return false;\n    }\n",
+      "when": {
+        "file": "kernel/policy/allowlist.c",
+        "contains": "static bool uid_policy_should_umount"
+      }
     },
     {
       "op": "replace",

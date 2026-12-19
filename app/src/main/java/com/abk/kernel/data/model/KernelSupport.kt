@@ -333,7 +333,11 @@ object KernelSupport {
             osPatchLevel = osPatch,
             kernelsuVariant = ksuVariant,
             kernelsuBranch = normalizedKsuBranch,
-            customRef = if (selectableKsuBranch) config.customRef.trim() else "",
+            customRef = if (selectableKsuBranch && normalizedKsuBranch == KSU_BRANCH_CUSTOM) {
+                config.customRef.trim()
+            } else {
+                ""
+            },
             version = if (isOnePlus) "" else config.version,
             buildTime = if (isOnePlus) "" else config.buildTime,
             useZram = if (isOnePlus) false else config.useZram,

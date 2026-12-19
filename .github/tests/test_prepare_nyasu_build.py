@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import re
 import shutil
 import subprocess
 import sys
@@ -742,3 +744,41 @@ def test_provider_policy_requires_matching_reviewed_module(tmp_path):
         prepare.reviewed_policy(other)
     fido = dependency_fixture(tmp_path / "fido", "abk_fido_key", "abkProviderPolicy=abk_fido_key")
     assert prepare.reviewed_policy(fido)["path"] == "KernelSU/kernel/selinux/rules.c"
+
+
+@pytest.mark.parametrize(("variant", "markers"), [
+    ("Official", [
+        "READ_ONCE(ksu_manager_appid)",
+        "ksu_uid_policy_mutex",
+        "void ksu_set_manager_appid(uid_t appid)\n{",
+        "\nbool ksu_uid_should_umount(uid_t uid)\n{\n    struct app_profile *profile;",
+    ]),
+    ("SukiSU", [
+        "KSU_APK_CERT_MAX_SIZE",
+        "ksu_uid_policy_mutex",
+        "void ksu_set_manager_appid(uid_t appid)\n{",
+    ]),
+    ("BakaSU", [
+        "#ifdef KSU_MANAGER_PACKAGE",
+        "253 reserved for ksu toolkit",
+    ]),
+])
+def test_provider_patchpacks_select_manager_architectures(variant, markers):
+    root = prepare.CATALOG / "root-providers" / prepare.PROVIDERS[variant]
+    steps = json.loads((root / "patchpack.json").read_text())["steps"]
+    for marker in markers:
+        paired = []
+        for index, step in enumerate(steps):
+            for kind in ("when", "unless"):
+                guard = step.get(kind)
+                if guard and marker in guard["contains"]:
+                    assert guard["file"] == step["path"].split("/", 1)[1]
+                    paired.append((kind, index, step))
+        assert {kind for kind, _, _ in paired} == {"when", "unless"}, (variant, marker)
+        # If a guarded replacement removes its own marker, the alternative must
+        # run first; otherwise the alternative would see the marker missing and
+        # apply on top of the modern branch.
+        for kind, index, step in paired:
+            if kind == "when" and marker in step["old"] and marker not in step["new"]:
+                assert any(other == "unless" and other_index < index
+                           for other, other_index, _ in paired), (variant, marker)

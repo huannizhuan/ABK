@@ -1167,17 +1167,27 @@ def prepare_build(
     android = os.getenv("ABK_INPUT_ANDROID_VERSION") or os.getenv("ANDROID_VERSION", "")
     needs_sdk = any(p.sdk_enabled or (p.root / "patches" / f"{android}-{kernel_version}").is_dir()
                     for p in packs)
-    if packs and (active_nyasu_root or needs_sdk):
-        applied = apply_patchpacks(active_nyasu_root, kernel_repo, packs, kernel_version,
-                                   current_sublevel, worktree_root,
-                                   provider=provider, provider_pack=provider_pack)
-    elif packs:
-        # Plain Linux patches need no SDK checkout for rootless builds.
-        prepare_module_worktrees(
-            nyasu_root=None, kernel_repo=kernel_repo, packs=packs,
-            sdk_patch=worktree_root / "unused.patch", kernel_version=kernel_version,
-            sub_level=current_sublevel, worktree_root=worktree_root,
-        )
+    try:
+        if packs and (active_nyasu_root or needs_sdk):
+            applied = apply_patchpacks(active_nyasu_root, kernel_repo, packs, kernel_version,
+                                       current_sublevel, worktree_root,
+                                       provider=provider, provider_pack=provider_pack)
+        elif packs:
+            # Plain Linux patches need no SDK checkout for rootless builds.
+            prepare_module_worktrees(
+                nyasu_root=None, kernel_repo=kernel_repo, packs=packs,
+                sdk_patch=worktree_root / "unused.patch", kernel_version=kernel_version,
+                sub_level=current_sublevel, worktree_root=worktree_root,
+            )
+    except BuildPreparationError as error:
+        if provider is None:
+            raise
+        branch = normalize_root_branch(os.getenv("ABK_INPUT_KSU_BRANCH", ""))
+        custom_ref = os.getenv("ABK_INPUT_CUSTOM_REF", "").strip()
+        selection = f"{branch}:{custom_ref}" if branch == ROOT_BRANCH_CUSTOM and custom_ref else branch
+        raise BuildPreparationError(
+            f"{root_solution} 分支 {selection}@{provider_commit} 与当前 Root 补丁不兼容: {error}"
+        ) from error
     if provider is not None:
         if not any(pack.root == provider_pack for pack, _ in applied):
             raise BuildPreparationError(f"{root_solution} 未应用管理器兼容模块")
