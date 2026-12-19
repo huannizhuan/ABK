@@ -741,6 +741,33 @@ void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr)
 '''
         text = text.replace(marker, block + marker, 1)
 
+    legacy_stop_input = r'''void ksu_stop_input_hook_runtime(void)
+{
+    static bool input_hook_stopped = false;
+    if (input_hook_stopped) {
+        return;
+    }
+    input_hook_stopped = true;
+    schedule_work(&stop_input_hook_work);
+}'''
+    legacy_stop_input_new = r'''void ksu_stop_input_hook_runtime(void)
+{
+    static bool input_hook_stopped = false;
+    if (input_hook_stopped) {
+        return;
+    }
+    input_hook_stopped = true;
+#ifdef CONFIG_KSU_SUSFS
+    if (static_key_enabled(&ksu_is_input_hook_enabled)) {
+        static_branch_disable(&ksu_is_input_hook_enabled);
+        pr_info("ksu input inline hook disabled\n");
+    }
+#endif
+    schedule_work(&stop_input_hook_work);
+}'''
+    if legacy_stop_input in text and "ksu input inline hook disabled" not in text:
+        text = text.replace(legacy_stop_input, legacy_stop_input_new, 1)
+
     old_stop_input = r'''void ksu_stop_input_hook_runtime(void)
 {
     static bool input_hook_stopped = false;

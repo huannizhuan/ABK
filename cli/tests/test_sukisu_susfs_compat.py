@@ -89,6 +89,68 @@ class SukiSUSUSFSCompatTests(unittest.TestCase):
         self.assertNotIn("fake_state", patched)
         self.assertIn("int ksu_setup_preinit_file(", patched)
 
+    def test_runtime_patches_legacy_stop_input_hook(self):
+        source = textwrap.dedent(
+            """\
+            #include <linux/printk.h>
+            #include "hook/syscall_event_bridge.h"
+
+            static void stop_init_rc_hook()
+            {
+                ksu_syscall_table_unhook(__NR_read);
+                ksu_syscall_table_unhook(__NR_fstat);
+                pr_info("unregister init_rc syscall hook\\n");
+            }
+
+            static void ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_ptr)
+            {
+            }
+
+            static long (*orig_sys_read)(const struct pt_regs *regs);
+
+            void ksu_stop_input_hook_runtime(void)
+            {
+                static bool input_hook_stopped = false;
+                if (input_hook_stopped) {
+                    return;
+                }
+                input_hook_stopped = true;
+                schedule_work(&stop_input_hook_work);
+            }
+
+            void __init ksu_ksud_init()
+            {
+                int ret;
+
+                ksu_syscall_table_hook(__NR_read, ksu_sys_read, &orig_sys_read);
+                ksu_syscall_table_hook(__NR_fstat, ksu_sys_fstat, &orig_sys_fstat);
+
+                ret = register_kprobe(&input_event_kp);
+                pr_info("ksud: input_event_kp: %d\\n", ret);
+
+                INIT_WORK(&stop_input_hook_work, do_stop_input_hook);
+            }
+            """
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "ksud_integration.c"
+            path.write_text(source, encoding="utf-8")
+            changed = []
+            self.patcher.patch_runtime(path, changed)
+            patched = path.read_text(encoding="utf-8")
+            self.assertTrue(changed)
+
+            self.assertIn("DEFINE_STATIC_KEY_TRUE(ksu_is_input_hook_enabled)", patched)
+            self.assertIn("void ksu_handle_sys_read(unsigned int fd)", patched)
+            self.assertIn("void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr)", patched)
+            self.assertIn("ksu input inline hook disabled", patched)
+            self.assertIn("using SUSFS inline init.rc hooks", patched)
+
+            changed_again = []
+            self.patcher.patch_runtime(path, changed_again)
+            self.assertEqual(changed_again, [])
+            self.assertEqual(path.read_text(encoding="utf-8"), patched)
+
 
 if __name__ == "__main__":
     unittest.main()
