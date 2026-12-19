@@ -303,7 +303,7 @@ Droidspaces 的配置与补丁参考
 
 在 Overlay v2 的 `workspace.roots` 中声明可选值，例如 `[NyaSU, Official, BakaSU, SukiSU, None]`。每次只选一项。`Official` 对应 KernelSU。GKI 和类 LOS 使用 `kernelsu_variant`，OnePlus 使用 `ksu_variant`。
 
-三个新增实现分别使用 `root-providers/<实现名小写>/` 中的 SDK 模块。`module.prop` 固定上游仓库和提交，`patchpack.json` 为所选源码增加 ABK Release 管理器识别，保留原版管理器。更新源码时须同步核对签名和补丁上下文。补丁无法匹配时构建失败。
+三个新增实现分别使用 `root-providers/<实现名小写>/` 中的 SDK 模块。`module.prop` 固定上游仓库和 Stable 提交，`rootFallbackRepository` 可选地提供备用 Git 地址，`patchpack.json` 为所选源码增加 ABK Release 管理器识别，保留原版管理器。App 的 Root 步骤可为这三个实现选择 Stable、Dev、Latest 或 Custom：Stable 使用固定提交，Dev 解析上游 `dev` 分支（不存在时回退 `main`），Latest 解析 `main`，Custom 接受分支名、tag 或完整 40 位 commit SHA。更新源码时须同步核对签名和补丁上下文。补丁无法匹配时构建失败。
 
 这些实现只从外部模块接收 Linux 侧补丁，不接入 NyaSU 专属 Hook。KernelSU、BakaSU 和 SukiSU 自动依赖[公共 ABK Control 模块](module-manifest.md#公共-abk-control-模块)，接口仅供 ABK Release 和已有 root 调用。None 不接入 Control。管理器 APK 需自行安装，BakaSU 的 PR 调试包不属于正式版信任范围。NyaSU 仍沿用原有接入方式。
 

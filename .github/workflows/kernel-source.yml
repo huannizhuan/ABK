@@ -43,10 +43,14 @@ on:
         options: [None, NyaSU, Official, BakaSU, SukiSU]
         default: None
       kernelsu_branch:
-        description: "兼容字段，Root 实现使用仓库内指定版本"
+        description: "Root 分支（Official/BakaSU/SukiSU 支持 Stable/Dev/Latest/Custom）"
         required: true
         type: choice
-        options: ["Stable(标准)"]
+        options:
+          - "Stable(标准)"
+          - "Dev(开发)"
+          - "Latest(最新)"
+          - "Custom(自定义)"
         default: "Stable(标准)"
       custom_ref:
         description: "KernelSU 自定义 ref"
@@ -266,7 +270,7 @@ jobs:
       os_patch_level: ${{ fromJSON(inputs.version_overrides).os_patch_level }}
       revision: ""
       ksu_variant: ${{ inputs.kernelsu_variant }}
-      ksu_branch: "Stable(标准)"
+      ksu_branch: ${{ inputs.kernelsu_branch }}
       custom_ref: ${{ inputs.custom_ref }}
       version: ${{ inputs.version }}
       build_time: ${{ inputs.build_time }}

@@ -18,6 +18,10 @@ from urllib.parse import urlparse
 
 
 NYASU_REPOSITORY = "https://github.com/xingguangcuican6666/NyaSU.git"
+ROOT_BRANCH_STABLE = "Stable(标准)"
+ROOT_BRANCH_DEV = "Dev(开发)"
+ROOT_BRANCH_LATEST = "Latest(最新)"
+ROOT_BRANCH_CUSTOM = "Custom(自定义)"
 GIT_NAME = "ABK build orchestrator"
 GIT_EMAIL = "abk-build@localhost"
 
@@ -674,21 +678,147 @@ def host_operations(android, kernel, sublevel, operations, workspace):
     return {name: partial(execute, name) for name in allowed}
 
 
-def checkout_provider(variant: str, destination: Path) -> tuple[Path, str]:
+def normalize_root_branch(value: str | None) -> str:
+    text = (value or "").strip()
+    if text in {ROOT_BRANCH_STABLE, ROOT_BRANCH_DEV, ROOT_BRANCH_LATEST, ROOT_BRANCH_CUSTOM}:
+        return text
+    lowered = text.lower()
+    if lowered in {"", "stable"} or text == "SUSFS(自动)":
+        return ROOT_BRANCH_STABLE
+    if lowered == "dev":
+        return ROOT_BRANCH_DEV
+    if lowered == "latest":
+        return ROOT_BRANCH_LATEST
+    if lowered == "custom":
+        return ROOT_BRANCH_CUSTOM
+    raise BuildPreparationError(f"不支持的 KSU 分支: {value}")
+
+
+def provider_sources(props: dict[str, str]) -> list[str]:
+    url = props.get("rootRepository", "").strip()
+    if not url.startswith("https://"):
+        raise BuildPreparationError("Root 源码地址无效")
+    sources = [url]
+    fallback = props.get("rootFallbackRepository", "").strip()
+    if fallback:
+        if not fallback.startswith("https://"):
+            raise BuildPreparationError("Root 备用源码地址无效")
+        if fallback not in sources:
+            sources.append(fallback)
+    return sources
+
+
+def remote_refs(url: str) -> dict[str, str]:
+    result = run(["git", "ls-remote", "--heads", "--tags", url])
+    refs: dict[str, str] = {}
+    for line in result.stdout.splitlines():
+        parts = line.split("\t", 1)
+        if len(parts) != 2:
+            continue
+        refs[parts[1].strip()] = parts[0].strip()
+    return refs
+
+
+def resolve_provider_ref(
+    branch: str,
+    custom_ref: str,
+    pinned_commit: str,
+    refs: dict[str, str],
+) -> tuple[str, str | None]:
+    """Map a branch selection to a commit and the ref that should be fetched."""
+    branch = normalize_root_branch(branch)
+    if branch == ROOT_BRANCH_STABLE:
+        return pinned_commit, None
+    if branch == ROOT_BRANCH_DEV:
+        for name in ("refs/heads/dev", "refs/heads/main"):
+            if name in refs:
+                return refs[name], name
+        raise BuildPreparationError("Root 仓库缺少 dev/main 分支")
+    if branch == ROOT_BRANCH_LATEST:
+        for name in ("refs/heads/main", "refs/heads/master"):
+            if name in refs:
+                return refs[name], name
+        raise BuildPreparationError("Root 仓库缺少 main 分支")
+    if branch != ROOT_BRANCH_CUSTOM:
+        raise BuildPreparationError(f"不支持的 KSU 分支: {branch}")
+
+    ref = custom_ref.strip()
+    if not ref:
+        raise BuildPreparationError("Custom(自定义) 分支需要填写 custom_ref")
+    if any(char.isspace() for char in ref):
+        raise BuildPreparationError("custom_ref 不能包含空白字符")
+    if re.fullmatch(r"[0-9a-fA-F]{40}", ref):
+        return ref.lower(), None
+    if ref.startswith("refs/heads/"):
+        if ref in refs:
+            return refs[ref], ref
+    elif ref.startswith("refs/tags/"):
+        commit = refs.get(ref + "^{}") or refs.get(ref)
+        if commit:
+            return commit, ref
+    elif ref.startswith("refs/"):
+        if ref in refs:
+            return refs[ref], ref
+    else:
+        branch_ref = "refs/heads/" + ref
+        if branch_ref in refs:
+            return refs[branch_ref], branch_ref
+        tag_ref = "refs/tags/" + ref
+        commit = refs.get(tag_ref + "^{}") or refs.get(tag_ref)
+        if commit:
+            return commit, tag_ref
+    raise BuildPreparationError(f"Root 仓库不存在引用: {custom_ref}")
+
+
+def checkout_provider(
+    variant: str,
+    destination: Path,
+    *,
+    branch: str = ROOT_BRANCH_STABLE,
+    custom_ref: str = "",
+) -> tuple[Path, str, str]:
     # Only the checked-in catalog may choose an upstream or a manager patch.
     pack = Path(__file__).resolve().parents[2] / "root-providers" / PROVIDERS[variant]
     props = read_manifest(pack).props
     url, commit = props["rootRepository"], props["rootCommit"]
     if not url.startswith("https://") or not re.fullmatch("[a-f0-9]{40}", commit):
         raise BuildPreparationError(f"{variant} 源码地址或提交无效")
+    pinned_commit = commit
+    selected_branch = normalize_root_branch(branch)
+    sources = provider_sources(props)
     if destination.exists() or destination.is_symlink():
         raise BuildPreparationError(f"Root 源码目录已存在: {destination}")
-    run(["git", "clone", "--no-checkout", "--single-branch", "--branch", "main", url, str(destination)])
-    git(destination, "checkout", "-B", "main", commit)
-    if git(destination, "rev-parse", "HEAD").strip() != commit:
-        raise BuildPreparationError(f"{variant} 源码版本不匹配")
-    print(f"Root: {variant} {url}@{commit}")
-    return pack, url
+    errors: list[str] = []
+    for source in sources:
+        try:
+            if selected_branch == ROOT_BRANCH_STABLE:
+                commit = pinned_commit
+                source_ref = None
+            else:
+                refs = remote_refs(source)
+                commit, source_ref = resolve_provider_ref(selected_branch, custom_ref, pinned_commit, refs)
+            if selected_branch == ROOT_BRANCH_STABLE:
+                run(["git", "clone", "--no-checkout", "--single-branch", "--branch", "main", source, str(destination)])
+            elif source_ref is not None:
+                run(["git", "init", str(destination)])
+                git(destination, "remote", "add", "origin", source)
+                git(destination, "fetch", "--no-tags", "origin", source_ref)
+            else:
+                run(["git", "clone", "--no-checkout", "--filter=blob:none", source, str(destination)])
+            git(destination, "checkout", "-B", "main", commit)
+            if git(destination, "rev-parse", "HEAD").strip() != commit:
+                raise BuildPreparationError(f"{variant} 源码版本不匹配")
+            if source != url:
+                print(f"::warning::Root {variant} 主源码源不可用，已回退到备用源 {source}")
+            print(f"Root: {variant} {source}@{commit} ({selected_branch})")
+            return pack, source, commit
+        except BuildPreparationError as exc:
+            errors.append(f"{source}: {exc}")
+            if destination.is_symlink() or destination.is_file():
+                destination.unlink()
+            elif destination.exists():
+                shutil.rmtree(destination, ignore_errors=True)
+    raise BuildPreparationError(f"{variant} 源码检出失败: " + "; ".join(errors))
 
 
 def reviewed_policy(pack: ModulePack):
@@ -1003,9 +1133,15 @@ def prepare_build(
 
     provider = None
     provider_pack = None
+    provider_commit = ""
     if root_solution in PROVIDERS:
         provider = kernel_root / "KernelSU"
-        provider_pack, url = checkout_provider(root_solution, provider)
+        provider_pack, url, provider_commit = checkout_provider(
+            root_solution,
+            provider,
+            branch=os.getenv("ABK_INPUT_KSU_BRANCH", ""),
+            custom_ref=os.getenv("ABK_INPUT_CUSTOM_REF", ""),
+        )
         module_repositories.append((provider_pack, url))
     module_repositories.extend(builtin_repositories())
     packs = [
@@ -1053,7 +1189,7 @@ def prepare_build(
             features = [(pack, children) for pack, children in applied
                         if pack.root not in (provider_pack, CONTROL_PACK)]
             prepare_control(provider, features, kernel_version, current_sublevel, worktree_root,
-                            variant=root_solution, branch=metadata["rootCommit"])
+                            variant=root_solution, branch=provider_commit)
         integrate_nyasu(kernel_repo, provider)
         print(f"{root_solution} 已接入 {kernel_repo}，未集成 NyaSU Root 实现")
     elif active_nyasu_root is not None:

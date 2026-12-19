@@ -31,6 +31,7 @@ class KernelWorkflowRegressionTests(unittest.TestCase):
     def test_sukisu_provider_pin_is_verified(self):
         properties = (ROOT / "root-providers" / "sukisu" / "module.prop").read_text(encoding="utf-8")
         self.assertRegex(properties, r"(?m)^rootRepository=https://")
+        self.assertRegex(properties, r"(?m)^rootFallbackRepository=https://")
         self.assertRegex(properties, r"(?m)^rootCommit=[0-9a-f]{40}$")
         self.assertIn("abkVariant=SukiSU", properties)
 
@@ -40,6 +41,26 @@ class KernelWorkflowRegressionTests(unittest.TestCase):
         self.assertIn('git(destination, "checkout", "-B", "main", commit)', checkout)
         self.assertIn('git(destination, "rev-parse", "HEAD").strip() != commit', checkout)
         self.assertIn("源码版本不匹配", checkout)
+
+    def test_app_workflows_offer_all_root_branch_tiers(self):
+        labels = ("Stable(标准)", "Dev(开发)", "Latest(最新)", "Custom(自定义)")
+        calls = {
+            "kernel-custom.yml": "ksu_branch: ${{ inputs.kernelsu_branch }}",
+            "kernel-source.yml": "ksu_branch: ${{ inputs.kernelsu_branch }}",
+            "oneplus-custom.yml": "kernelsu_branch: ${{ inputs.kernelsu_branch }}",
+        }
+        for name, call in calls.items():
+            text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+            for label in labels:
+                self.assertIn(f'- "{label}"', text, name)
+            self.assertIn(call, text, name)
+
+        build = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+        self.assertIn("ABK_INPUT_KSU_BRANCH: ${{ inputs.ksu_branch }}", build)
+        self.assertIn("ABK_INPUT_CUSTOM_REF: ${{ inputs.custom_ref || '' }}", build)
+        oneplus = (ROOT / ".github" / "workflows" / "oneplus-build.yml").read_text(encoding="utf-8")
+        self.assertIn("ABK_INPUT_KSU_BRANCH: ${{ inputs.kernelsu_branch }}", oneplus)
+        self.assertIn("ABK_INPUT_CUSTOM_REF: ${{ inputs.custom_ref || '' }}", oneplus)
 
     def test_development_refs_are_reachable_successful_main_builds(self):
         expected = {

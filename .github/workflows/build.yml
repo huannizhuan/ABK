@@ -1084,6 +1084,8 @@ jobs:
           ABK_INPUT_ANDROID_VERSION: ${{ inputs.source_mode == 'custom_git' && inputs.source_android_version || inputs.android_version }}
           ABK_INPUT_SUB_LEVEL: ${{ inputs.sub_level }}
           ABK_INPUT_OS_PATCH_LEVEL: ${{ inputs.os_patch_level }}
+          ABK_INPUT_KSU_BRANCH: ${{ inputs.ksu_branch }}
+          ABK_INPUT_CUSTOM_REF: ${{ inputs.custom_ref || '' }}
           ABK_BUILD_VERSION: ${{ inputs.version }}
           ABK_BUILD_REVISION: ${{ inputs.revision }}
           ABK_BUILD_BUILD_TIME: ${{ inputs.build_time }}

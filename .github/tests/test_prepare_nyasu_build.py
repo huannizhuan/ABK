@@ -510,6 +510,91 @@ def test_provider_catalog(variant):
     assert "34e5e843952277759603cd0f949770b24c868530d80d7baeff08776a7e132b16" in changes
 
 
+@pytest.mark.parametrize("value,expected", [
+    ("", prepare.ROOT_BRANCH_STABLE),
+    ("Stable", prepare.ROOT_BRANCH_STABLE),
+    ("SUSFS(自动)", prepare.ROOT_BRANCH_STABLE),
+    ("Dev", prepare.ROOT_BRANCH_DEV),
+    ("latest", prepare.ROOT_BRANCH_LATEST),
+    ("Custom(自定义)", prepare.ROOT_BRANCH_CUSTOM),
+])
+def test_normalize_root_branch(value, expected):
+    assert prepare.normalize_root_branch(value) == expected
+
+
+def test_normalize_root_branch_rejects_unknown_value():
+    with pytest.raises(prepare.BuildPreparationError, match="不支持的 KSU 分支"):
+        prepare.normalize_root_branch("next")
+
+
+def test_provider_sources_include_optional_fallback():
+    props = {
+        "rootRepository": "https://example.invalid/primary.git",
+        "rootFallbackRepository": "https://example.invalid/fallback.git",
+    }
+    assert prepare.provider_sources(props) == [
+        "https://example.invalid/primary.git",
+        "https://example.invalid/fallback.git",
+    ]
+    with pytest.raises(prepare.BuildPreparationError, match="备用源码地址"):
+        prepare.provider_sources({
+            "rootRepository": "https://example.invalid/primary.git",
+            "rootFallbackRepository": "http://example.invalid/fallback.git",
+        })
+
+
+@pytest.mark.parametrize("branch,refs,expected", [
+    (
+        prepare.ROOT_BRANCH_STABLE,
+        {},
+        ("a" * 40, None),
+    ),
+    (
+        prepare.ROOT_BRANCH_DEV,
+        {"refs/heads/dev": "b" * 40, "refs/heads/main": "c" * 40},
+        ("b" * 40, "refs/heads/dev"),
+    ),
+    (
+        prepare.ROOT_BRANCH_DEV,
+        {"refs/heads/main": "c" * 40},
+        ("c" * 40, "refs/heads/main"),
+    ),
+    (
+        prepare.ROOT_BRANCH_LATEST,
+        {"refs/heads/main": "c" * 40},
+        ("c" * 40, "refs/heads/main"),
+    ),
+])
+def test_resolve_provider_ref_tiers(branch, refs, expected):
+    assert prepare.resolve_provider_ref(branch, "", "a" * 40, refs) == expected
+
+
+def test_resolve_provider_ref_custom_branch_tag_and_commit():
+    refs = {
+        "refs/heads/feature/x": "1" * 40,
+        "refs/tags/v1": "2" * 40,
+        "refs/tags/v1^{}": "3" * 40,
+        "refs/tags/lightweight": "4" * 40,
+    }
+    pinned = "a" * 40
+    assert prepare.resolve_provider_ref(
+        prepare.ROOT_BRANCH_CUSTOM, "feature/x", pinned, refs
+    ) == ("1" * 40, "refs/heads/feature/x")
+    assert prepare.resolve_provider_ref(
+        prepare.ROOT_BRANCH_CUSTOM, "v1", pinned, refs
+    ) == ("3" * 40, "refs/tags/v1")
+    assert prepare.resolve_provider_ref(
+        prepare.ROOT_BRANCH_CUSTOM, "lightweight", pinned, refs
+    ) == ("4" * 40, "refs/tags/lightweight")
+    assert prepare.resolve_provider_ref(
+        prepare.ROOT_BRANCH_CUSTOM, "5" * 40, pinned, refs
+    ) == ("5" * 40, None)
+    with pytest.raises(prepare.BuildPreparationError, match="不存在引用"):
+        prepare.resolve_provider_ref(prepare.ROOT_BRANCH_CUSTOM, "missing", pinned, refs)
+    with pytest.raises(prepare.BuildPreparationError, match="需要填写"):
+        prepare.resolve_provider_ref(prepare.ROOT_BRANCH_CUSTOM, "  ", pinned, refs)
+
+
 @pytest.mark.parametrize("target", ["gki", "custom_source", "oneplus"])
 @pytest.mark.parametrize("variant", prepare.ROOT_SOLUTIONS)
 def test_stage_catalog(target, variant):

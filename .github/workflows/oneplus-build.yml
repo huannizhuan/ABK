@@ -22,6 +22,16 @@ on:
       ksu_variant:
         required: true
         type: string
+      kernelsu_branch:
+        description: "Root 分支（Official/BakaSU/SukiSU 支持 Stable/Dev/Latest/Custom）"
+        required: false
+        type: string
+        default: "Stable(标准)"
+      custom_ref:
+        description: "自定义引用 (仅在KSU分支为'Custom(自定义)'时使用)"
+        required: false
+        type: string
+        default: ""
       nyasu_modules:
         description: "构建模块仓库（每行一个仓库 URL，None 只应用匹配的 Linux 补丁）"
         required: false
@@ -72,6 +82,8 @@ jobs:
       KERNEL_VERSION: ${{ inputs.kernel_version }}
       NYASU_MODULES: ${{ inputs.nyasu_modules }}
       KSU_VARIANT: ${{ inputs.ksu_variant }}
+      ABK_INPUT_KSU_BRANCH: ${{ inputs.kernelsu_branch }}
+      ABK_INPUT_CUSTOM_REF: ${{ inputs.custom_ref || '' }}
       ENABLE_SUSFS: ${{ inputs.enable_susfs && inputs.ksu_variant != 'None' && inputs.ksu_variant != 'NyaSU' }}
       USE_KPM: ${{ inputs.use_kpm && (inputs.ksu_variant == 'SukiSU' || inputs.ksu_variant == 'BakaSU') }}
       USE_LZ4KD: ${{ inputs.use_lz4kd }}
@@ -185,7 +197,7 @@ jobs:
           echo "子版本号      : OnePlus manifest"
           echo "补丁级别      : OnePlus manifest"
           echo "KSU 变体      : $KSU_VARIANT"
-          echo "KSU 分支      : OnePlus upstream"
+          echo "KSU 分支      : ${ABK_INPUT_KSU_BRANCH:-Stable(标准)}"
           echo "构建时间      : OnePlus upstream"
           echo "SUSFS 状态    : $ENABLE_SUSFS"
           echo "ZRAM 增强     : $effective_lz4kd"

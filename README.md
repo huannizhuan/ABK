@@ -54,7 +54,7 @@ ABK 的目标是把手动 fork、启用 Actions、填写 GKI 或 OnePlus/Oplus �
 ## 支持范围
 
 - Android 12 / 13 / 14 / 15 / 16 GKI 构建流程，以及 OnePlus/Oplus 机型构建流程。
-- Root 方案支持 None、NyaSU、KernelSU、BakaSU 或 SukiSU；NyaSU 通过 SDK 接入并从 `main` 克隆。
+- Root 方案支持 None、NyaSU、KernelSU、BakaSU 或 SukiSU；NyaSU 通过 SDK 接入并从 `main` 克隆。KernelSU、BakaSU、SukiSU 可在 App 与工作流中选择 Stable、Dev、Latest 或自定义分支。
 - 可选内核功能包括 ZRAM、BBG、DDK、NTsync、网络增强、Re-Kernel、虚拟化和 OnePlus 机型选项。
 - AnyKernel3 包、kernel img 和运行时模块产物整理。
 
