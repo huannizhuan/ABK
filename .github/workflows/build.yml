@@ -3152,6 +3152,16 @@ jobs:
             fi
           fi
 
+          # 编译者标识: 将内核 build.sh 写死的 build-user@build-host 替换为本机用户名@主机名
+          f2="$KERNEL_ROOT/build/kernel/_setup_env.sh"
+          if [ -f "$f2" ]; then
+            BUILD_USER="$(whoami | sed 's/\\/\\\\/')"
+            BUILD_HOST="$(uname -n)"
+            echo "编译者标识: $BUILD_USER@$BUILD_HOST"
+            sed -i "s/^export KBUILD_BUILD_USER=.*/export KBUILD_BUILD_USER=$BUILD_USER/" "$f2"
+            sed -i "s/^export KBUILD_BUILD_HOST=.*/export KBUILD_BUILD_HOST=$BUILD_HOST/" "$f2"
+          fi
+
       - name: 应用自定义内核选项
         if: inputs.custom_kernel_options != ''
         working-directory: ${{ env.KERNEL_ROOT }}
