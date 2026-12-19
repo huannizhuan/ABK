@@ -6675,6 +6675,12 @@ internal fun KernelBuildConfig.toInputMap(): Map<String, String> {
             "android_version" to config.androidVersion,
             "kernel_version" to config.kernelVersion,
             "ksu_variant" to config.kernelsuVariant,
+            "kernelsu_branch" to config.kernelsuBranch,
+            "custom_ref" to if (config.kernelsuBranch == KSU_BRANCH_CUSTOM) {
+                config.customRef.trim()
+            } else {
+                ""
+            },
             "enable_susfs" to (!config.cancelSusfs && config.kernelsuVariant != KSU_VARIANT_NONE &&
                 KernelSupport.isSusfsSelectable(config.kernelsuVariant)).toString(),
             "use_kpm" to config.useKpm.toString(),

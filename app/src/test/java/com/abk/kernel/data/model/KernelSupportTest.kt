@@ -206,7 +206,7 @@ class KernelSupportTest {
     }
 
     @Test
-    fun normalizeUsesPinnedProviderInsteadOfCustomRef() {
+    fun normalizeKeepsProviderBranchAndCustomRef() {
         val normalized = KernelSupport.normalize(
             KernelBuildConfig(
                 kernelsuVariant = KSU_VARIANT_SUKISU,
@@ -216,8 +216,19 @@ class KernelSupportTest {
         )
 
         assertEquals(KSU_VARIANT_SUKISU, normalized.kernelsuVariant)
-        assertEquals(KSU_BRANCH_STABLE, normalized.kernelsuBranch)
-        assertEquals("", normalized.customRef)
+        assertEquals(KSU_BRANCH_CUSTOM, normalized.kernelsuBranch)
+        assertEquals("feature:5", normalized.customRef)
+
+        val onePlus = KernelSupport.normalize(
+            KernelBuildConfig(
+                buildTarget = BUILD_TARGET_ONEPLUS,
+                kernelsuVariant = KSU_VARIANT_BAKASU,
+                kernelsuBranch = KSU_BRANCH_DEV,
+                customRef = "ignored"
+            )
+        )
+        assertEquals(KSU_BRANCH_DEV, onePlus.kernelsuBranch)
+        assertEquals("", onePlus.customRef)
     }
 
     @Test

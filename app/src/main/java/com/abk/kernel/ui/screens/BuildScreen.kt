@@ -74,7 +74,9 @@ import com.abk.kernel.data.model.BuildQueueItemStatus
 import com.abk.kernel.data.model.BuildStatus
 import com.abk.kernel.data.model.CustomKernelOption
 import com.abk.kernel.data.model.CustomKernelOptionMode
-import com.abk.kernel.data.model.KSU_BRANCH_STABLE
+import com.abk.kernel.data.model.KSU_BRANCH_CUSTOM
+import com.abk.kernel.data.model.KSU_BRANCH_DEV
+import com.abk.kernel.data.model.KSU_BRANCH_LATEST
 import com.abk.kernel.data.model.selectOverlayTarget
 import com.abk.kernel.data.model.updateOverlayField
 import com.abk.kernel.data.model.KSU_VARIANT_NONE
@@ -2767,7 +2769,7 @@ internal fun buildPlanSummary(config: KernelBuildConfig): String {
             stringResource(R.string.build_target_custom_source)
         }
         return "${buildTargetLabel(config.buildTarget)} · $sourceName · ${config.sourceRef}\n" +
-            "${config.osPatchLevel} · ${config.sourceDefconfigs.joinToString(" -> ")} · ${ksuVariantDisplayName(config.kernelsuVariant)}"
+            "${config.osPatchLevel} · ${config.sourceDefconfigs.joinToString(" -> ")} · ${ksuSummaryLabel(config)}"
     }
     if (config.buildTarget == BUILD_TARGET_ONEPLUS) {
         val enabled = mutableListOf<String>()
@@ -2781,14 +2783,14 @@ internal fun buildPlanSummary(config: KernelBuildConfig): String {
         val featureSummary = enabled.ifEmpty { listOf(stringResource(R.string.build_base_config)) }.joinToString("、")
         val externalModuleCount = config.nyasuModules.size
         return "${buildTargetLabel(config.buildTarget)} · ${KernelSupport.onePlusDeviceLabel(config.onePlusDeviceManifest)}\n" +
-            "${config.kernelVersion} · ${config.androidVersion} · ${ksuVariantDisplayName(config.kernelsuVariant)} · $featureSummary · " +
+            "${config.kernelVersion} · ${config.androidVersion} · ${ksuSummaryLabel(config)} · $featureSummary · " +
             stringResource(R.string.build_summary_external_modules, externalModuleCount)
     }
     val android = config.androidVersion.removePrefix("android").ifBlank { config.androidVersion }
     val featureSummary = wizardFeatureSummary(config)
     val externalModuleCount = config.nyasuModules.size
     val kernelOptionCount = config.customKernelOptions.size
-    val ksuSummary = ksuVariantDisplayName(config.kernelsuVariant)
+    val ksuSummary = ksuSummaryLabel(config)
     return "${config.kernelVersion}.${config.subLevel} · Android $android · ${config.osPatchLevel}\n" +
         "$ksuSummary · $featureSummary · ${stringResource(R.string.build_summary_external_modules, externalModuleCount)} · ${stringResource(R.string.build_summary_kernel_options, kernelOptionCount)}"
 }
@@ -3260,6 +3262,40 @@ internal fun WizardRoot(
                 )
             }
     }
+    if (KernelSupport.isProviderVariant(config.kernelsuVariant)) {
+        WizardPanel {
+            WizardPicker(
+                label = stringResource(R.string.build_ksu_branch),
+                value = KernelSupport.normalizeKsuBranch(config.kernelsuBranch),
+                options = KernelSupport.ksuBranchOptions(),
+                onSelect = {
+                    update(KernelSupport.normalize(config.copy(kernelsuBranch = it)))
+                }
+            )
+            AnimatedVisibility(
+                config.kernelsuBranch == KSU_BRANCH_DEV ||
+                    config.kernelsuBranch == KSU_BRANCH_LATEST
+            ) {
+                Text(
+                    text = stringResource(R.string.build_ksu_branch_latest_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            AnimatedVisibility(config.kernelsuBranch == KSU_BRANCH_CUSTOM) {
+                OutlinedTextField(
+                    value = config.customRef,
+                    onValueChange = { update(config.copy(customRef = it)) },
+                    label = { Text(stringResource(R.string.build_custom_ksu_ref)) },
+                    placeholder = { Text(stringResource(R.string.build_custom_ksu_ref_placeholder)) },
+                    colors = appFieldColors(),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("build-ksu-custom-ref"),
+                    singleLine = true
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -3467,6 +3503,19 @@ private fun ksuVariantDisplayName(variant: String): String =
         KSU_VARIANT_OFFICIAL -> "KernelSU"
         else -> variant
     }
+
+@Composable
+private fun ksuSummaryLabel(config: KernelBuildConfig): String {
+    val variant = ksuVariantDisplayName(config.kernelsuVariant)
+    if (!KernelSupport.isProviderVariant(config.kernelsuVariant)) return variant
+    val branch = KernelSupport.normalizeKsuBranch(config.kernelsuBranch)
+    val customRef = config.customRef.trim()
+    return if (branch == KSU_BRANCH_CUSTOM && customRef.isNotBlank()) {
+        "$variant / $branch / $customRef"
+    } else {
+        "$variant / $branch"
+    }
+}
 
 @Composable
 private fun ReadOnlyField(label: String, value: String) {

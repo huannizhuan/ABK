@@ -306,7 +306,12 @@ object KernelSupport {
         } else {
             "sm8650"
         }
-        val normalizedKsuBranch = KSU_BRANCH_STABLE
+        val selectableKsuBranch = ksuVariant in KSU_PROVIDER_VARIANTS
+        val normalizedKsuBranch = if (selectableKsuBranch) {
+            normalizeKsuBranch(config.kernelsuBranch)
+        } else {
+            KSU_BRANCH_STABLE
+        }
         val onePlusIsMtk = onePlusCpu.startsWith("mt")
         val onePlusProxyAllowed = !onePlusIsMtk
         val onePlusSusfsEnabled = onePlusSusfsSupported(line.androidVersion, line.kernelVersion)
@@ -328,7 +333,7 @@ object KernelSupport {
             osPatchLevel = osPatch,
             kernelsuVariant = ksuVariant,
             kernelsuBranch = normalizedKsuBranch,
-            customRef = "",
+            customRef = if (selectableKsuBranch) config.customRef.trim() else "",
             version = if (isOnePlus) "" else config.version,
             buildTime = if (isOnePlus) "" else config.buildTime,
             useZram = if (isOnePlus) false else config.useZram,
@@ -488,6 +493,9 @@ object KernelSupport {
 
     fun ksuBranchOptions(): List<String> = KSU_BRANCH_STANDARD_OPTIONS
 
+    fun isProviderVariant(value: String?): Boolean =
+        normalizeKsuVariant(value, BUILD_TARGET_GKI) in KSU_PROVIDER_VARIANTS
+
     /**
      * Classify a raw runtime string — the control-status `manager.variant`, `ksud --version`
      * output, the kernel `KSU_VERSION_FULL`, or a probe display name — into the canonical
@@ -539,11 +547,7 @@ object KernelSupport {
      * toggle is meaningful for them. `KSU_VARIANT_NONE` stays out because there is no
      * root scheme to attach SUSFS to.
      */
-    val KSU_VARIANTS_WITH_SUSFS = setOf(
-        KSU_VARIANT_OFFICIAL,
-        KSU_VARIANT_SUKISU,
-        KSU_VARIANT_BAKASU,
-    )
+    val KSU_VARIANTS_WITH_SUSFS = KSU_PROVIDER_VARIANTS
 
     fun isSusfsSelectable(ksuVariant: String): Boolean =
         normalizeKsuVariant(ksuVariant, BUILD_TARGET_GKI) in KSU_VARIANTS_WITH_SUSFS

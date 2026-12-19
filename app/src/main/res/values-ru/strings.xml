@@ -173,11 +173,10 @@
     <string name="build_kernelsu_variant">Вариант Root</string>
     <string name="build_ksu_branch">Ветка KSU</string>
     <string name="build_custom_ksu_ref">Свой KSU commit/ref</string>
-    <string name="build_custom_ksu_ref_placeholder">например, abc123, branch:5 или tag</string>
-    <string name="build_ksu_branch_latest_hint">Сначала HEAD upstream main, если на этом коммите есть успешный Release или build-manager CI; иначе — последний успешный standalone build-manager на main. APK менеджера через nightly.link с того же run. Если менеджер не скачается, сборка ядра продолжится.</string>
+    <string name="build_custom_ksu_ref_placeholder">например, ветка, tag или полный 40-символьный SHA коммита</string>
+    <string name="build_ksu_branch_latest_hint">Dev использует ветку dev upstream (с откатом на main); Latest — ветку main upstream; Custom принимает ветку, tag или полный 40-символьный SHA коммита.</string>
     <string name="build_no_root_scheme_desc">Не внедрять схему авторизации root. Выбранные репозитории модулей для сборки могут добавлять подходящие патчи Linux.</string>
     <string name="build_oneplus_no_root_scheme_desc">Сборка ядра OnePlus без root-схемы. Выбранные репозитории модулей для сборки могут добавлять подходящие патчи Linux.</string>
-    <string name="build_oneplus_ksu_branch_desc">Сборки OnePlus используют ветку upstream по умолчанию для выбранного варианта KernelSU.</string>
     <string name="build_ksu_variant_deprecated">Апстрим ReSukiSU переименован в BakaSU; эта сборка использует BakaSU.</string>
     <string name="build_ksu_none">None (без root)</string>
     <string name="build_ksu_nyasu">NyaSU</string>

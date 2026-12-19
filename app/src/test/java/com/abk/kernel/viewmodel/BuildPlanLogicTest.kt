@@ -315,6 +315,8 @@ class BuildPlanLogicTest {
             androidVersion = "android14",
             kernelVersion = "6.1",
             kernelsuVariant = KSU_VARIANT_SUKISU,
+            kernelsuBranch = KSU_BRANCH_CUSTOM,
+            customRef = "  oneplus-dev  ",
             cancelSusfs = false,
             useKpm = true,
             useBbg = true,
@@ -331,6 +333,8 @@ class BuildPlanLogicTest {
         assertEquals("android14", inputs["android_version"])
         assertEquals("6.1", inputs["kernel_version"])
         assertEquals(KSU_VARIANT_SUKISU, inputs["ksu_variant"])
+        assertEquals(KSU_BRANCH_CUSTOM, inputs["kernelsu_branch"])
+        assertEquals("oneplus-dev", inputs["custom_ref"])
         assertEquals("true", inputs["enable_susfs"])
         assertEquals("false", inputs["use_kpm"])
         assertEquals("true", inputs["use_lz4kd"])

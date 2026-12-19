@@ -209,8 +209,30 @@ class BuildWizardTest {
         compose.onNodeWithTag("build-root-choice-official").assertIsNotSelected()
         compose.onNodeWithTag("build-root-choice-sukisu").assertIsNotSelected()
         compose.onNodeWithTag("build-root-choice-bakasu").assertIsNotSelected()
-        label(R.string.build_oneplus_ksu_branch_desc).assertDoesNotExist()
         label(R.string.build_oneplus_no_root_scheme_desc).assertIsDisplayed()
+    }
+
+    @Test fun providerRootShowsBranchPickerAndCustomRef() {
+        compose.setContent {
+            AbkTheme(themeMode = "light", dynamicColorEnabled = false) {
+                var config by remember {
+                    mutableStateOf(KernelSupport.normalize(KernelBuildConfig(buildTarget = BUILD_TARGET_GKI)))
+                }
+                WizardRoot(config, { config = KernelSupport.normalize(it) }, listOf(KSU_VARIANT_OFFICIAL))
+            }
+        }
+
+        label(R.string.build_ksu_branch).assertDoesNotExist()
+        compose.onNodeWithTag("build-root-choice-official").performClick()
+        compose.waitForIdle()
+        label(R.string.build_ksu_branch).assertExists()
+        click(R.string.build_ksu_branch)
+        compose.onNodeWithText(KSU_BRANCH_CUSTOM).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("build-ksu-custom-ref").assertExists()
+        compose.onNodeWithTag("build-ksu-custom-ref").performTextInput("feature-x")
+        compose.waitForIdle()
+        compose.onNodeWithText("feature-x").assertExists()
     }
 
     @Test fun selectVersionFromSheet() {
