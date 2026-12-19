@@ -37,6 +37,8 @@ jobs:
       pull-requests: write
     env:
       HAS_RELEASE_SIGNING: ${{ secrets.ABK_RELEASE_KEYSTORE_BASE64 != '' && secrets.ABK_RELEASE_STORE_PASSWORD != '' && secrets.ABK_RELEASE_KEY_ALIAS != '' && secrets.ABK_RELEASE_KEY_PASSWORD != '' }}
+      TEMP_RELEASE_KEY_ALIAS: abk-fork-temp
+      TEMP_RELEASE_KEY_PASSWORD: abk-fork-temp-pass
       SUKISU_ULTRA_REPO: https://github.com/SukiSU-Ultra/SukiSU-Ultra.git
       SUKISU_ULTRA_REF: main
       SUKISU_KSUD_ABIS: arm64-v8a,armeabi-v7a,x86_64
@@ -560,16 +562,34 @@ jobs:
             exit 1
           fi
 
+      - name: Prepare temporary release signing
+        if: ${{ env.HAS_RELEASE_SIGNING != 'true' }}
+        run: |
+          set -euo pipefail
+          mkdir -p app/signing
+          rm -f app/signing/abk-release.jks
+          keytool -genkeypair -v \
+            -keystore app/signing/abk-release.jks \
+            -storetype JKS \
+            -storepass "$TEMP_RELEASE_KEY_PASSWORD" \
+            -keypass "$TEMP_RELEASE_KEY_PASSWORD" \
+            -alias "$TEMP_RELEASE_KEY_ALIAS" \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=ABK Fork Temporary, O=ABK Fork, C=CN"
+          echo "::notice::No official ABK release signing secrets are configured; signed this release APK with an ephemeral fork keystore. It cannot update an official ABK installation."
+
       - name: Build release APK
         env:
           ABK_RELEASE_STORE_FILE: ${{ github.workspace }}/app/signing/abk-release.jks
-          ABK_RELEASE_STORE_PASSWORD: ${{ secrets.ABK_RELEASE_STORE_PASSWORD }}
-          ABK_RELEASE_KEY_ALIAS: ${{ secrets.ABK_RELEASE_KEY_ALIAS }}
-          ABK_RELEASE_KEY_PASSWORD: ${{ secrets.ABK_RELEASE_KEY_PASSWORD }}
+          ABK_RELEASE_STORE_PASSWORD: ${{ env.HAS_RELEASE_SIGNING == 'true' && secrets.ABK_RELEASE_STORE_PASSWORD || env.TEMP_RELEASE_KEY_PASSWORD }}
+          ABK_RELEASE_KEY_ALIAS: ${{ env.HAS_RELEASE_SIGNING == 'true' && secrets.ABK_RELEASE_KEY_ALIAS || env.TEMP_RELEASE_KEY_ALIAS }}
+          ABK_RELEASE_KEY_PASSWORD: ${{ env.HAS_RELEASE_SIGNING == 'true' && secrets.ABK_RELEASE_KEY_PASSWORD || env.TEMP_RELEASE_KEY_PASSWORD }}
+          ABK_RELEASE_STORE_TYPE: ${{ env.HAS_RELEASE_SIGNING == 'true' && secrets.ABK_RELEASE_STORE_TYPE || 'JKS' }}
         run: gradle :app:assembleRelease
 
       - name: Verify signed release APK
-        if: ${{ env.HAS_RELEASE_SIGNING == 'true' }}
         run: |
           signed_apk="$(find app/build/outputs/apk/release -type f -name '*-release.apk' ! -name '*unsigned*' | head -n 1)"
           if [ -z "$signed_apk" ]; then
@@ -577,7 +597,7 @@ jobs:
             find app/build/outputs/apk/release -maxdepth 1 -type f -print
             exit 1
           fi
-          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose "$signed_apk"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs "$signed_apk"
 
       - name: Prepare version metadata
         if: ${{ github.repository == 'xingguangcuican6666/ABK' && github.event_name != 'pull_request' && github.ref_name == 'dev' }}
