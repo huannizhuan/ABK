@@ -84,6 +84,9 @@ int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *
                                  void *envp_user, int *__never_use_flags);
 int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,
                         void *envp, int *flags);
+int ksu_handle_post_execveat_sucompat(int *fd, struct filename **filename_ptr,
+                                       void *argv_user, void *envp_user,
+                                       int *flags, int *retval);
 int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *__unused_flags);
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
 int ksu_handle_stat(int *dfd, struct filename **filename, int *flags);
@@ -181,6 +184,24 @@ int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,
 
     return ksu_handle_execveat_sucompat(fd, filename_ptr, argv, envp, flags);
 }
+
+int ksu_handle_post_execveat_sucompat(int *fd, struct filename **filename_ptr,
+                                      void *argv_user, void *envp_user,
+                                      int *flags, int *retval)
+{
+    (void)fd;
+    (void)argv_user;
+    (void)envp_user;
+    (void)flags;
+
+    if (!retval || *retval < 0 || !filename_ptr || !*filename_ptr ||
+        IS_ERR(*filename_ptr) || !(*filename_ptr)->name ||
+        strcmp((*filename_ptr)->name, KSUD_PATH))
+        return 0;
+
+    (void)ksu_install_su_fd();
+    return 0;
+}
 #endif
 '''
         text = text.replace(marker, block + marker, 1)
@@ -276,6 +297,24 @@ int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,
                         void *envp, int *flags)
 {
     return ksu_handle_execveat_sucompat(fd, filename_ptr, argv, envp, flags);
+}
+
+int ksu_handle_post_execveat_sucompat(int *fd, struct filename **filename_ptr,
+                                      void *argv_user, void *envp_user,
+                                      int *flags, int *retval)
+{
+    (void)fd;
+    (void)argv_user;
+    (void)envp_user;
+    (void)flags;
+
+    if (!retval || *retval < 0 || !filename_ptr || !*filename_ptr ||
+        IS_ERR(*filename_ptr) || !(*filename_ptr)->name ||
+        strcmp((*filename_ptr)->name, KSUD_PATH))
+        return 0;
+
+    (void)ksu_install_su_fd();
+    return 0;
 }
 
 int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode,
@@ -1241,12 +1280,14 @@ def verify(ksu_dir):
         "long ksu_handle_execve_sucompat(const char __user **filename_user, int orig_nr, struct pt_regs *regs)",
         "int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,",
         "int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,",
+        "int ksu_handle_post_execveat_sucompat(int *fd, struct filename **filename_ptr,",
         "int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode,",
     )
     legacy_sucompat_markers = (
         "DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled)",
         "int ksu_handle_execveat_sucompat",
         "int ksu_handle_execveat",
+        "int ksu_handle_post_execveat_sucompat",
         "int ksu_handle_stat(int *dfd, struct filename **filename",
     )
     if sucompat_text.count("int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,") > 1:

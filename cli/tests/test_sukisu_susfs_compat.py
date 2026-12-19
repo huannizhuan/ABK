@@ -151,6 +151,127 @@ class SukiSUSUSFSCompatTests(unittest.TestCase):
             self.assertEqual(changed_again, [])
             self.assertEqual(path.read_text(encoding="utf-8"), patched)
 
+    MODERN_SUCOMPAT_HEADER = textwrap.dedent(
+        """\
+        #ifndef __KSU_H_SUCOMPAT
+        #define __KSU_H_SUCOMPAT
+        #include <asm/ptrace.h>
+        #include <linux/types.h>
+
+        extern bool ksu_su_compat_enabled;
+
+        long ksu_handle_faccessat_sucompat(int orig_nr, struct pt_regs *regs);
+        long ksu_handle_stat_sucompat(int orig_nr, struct pt_regs *regs);
+        long ksu_handle_execve_sucompat(const char __user **filename_user, int orig_nr, struct pt_regs *regs);
+        long ksu_handle_execveat_sucompat(const char __user **filename_user, int orig_nr, struct pt_regs *regs);
+
+        #endif
+        """
+    )
+
+    MODERN_SUCOMPAT_SOURCE = textwrap.dedent(
+        """\
+        #include <linux/compiler_types.h>
+        #include "feature/sucompat.h"
+
+        bool ksu_su_compat_enabled __read_mostly = true;
+
+        long ksu_handle_stat_sucompat(int orig_nr, struct pt_regs *regs)
+        {
+            return 0;
+        }
+
+        long ksu_handle_execveat_sucompat(const char __user **filename_user, int orig_nr, struct pt_regs *regs)
+        {
+            return 0;
+        }
+
+        // sucompat: permitted process can execute 'su' to gain root access.
+        """
+    )
+
+    LEGACY_SUCOMPAT_HEADER = textwrap.dedent(
+        """\
+        #ifndef __KSU_H_SUCOMPAT
+        #define __KSU_H_SUCOMPAT
+        #include <asm/ptrace.h>
+        #include <linux/types.h>
+
+        extern bool ksu_su_compat_enabled;
+
+        int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);
+
+        #endif
+        """
+    )
+
+    LEGACY_SUCOMPAT_SOURCE = textwrap.dedent(
+        """\
+        #include <linux/compiler_types.h>
+        #include "feature/sucompat.h"
+
+        bool ksu_su_compat_enabled __read_mostly = true;
+
+        int ksu_handle_stat(int *dfd, struct filename **filename, int *flags)
+        {
+            return 0;
+        }
+
+        int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *__unused_flags)
+        {
+            return 0;
+        }
+        """
+    )
+
+    def patch_sucompat(self, header_source, source_source):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            header = root / "feature/sucompat.h"
+            source = root / "feature/sucompat.c"
+            header.parent.mkdir()
+            header.write_text(header_source, encoding="utf-8")
+            source.write_text(source_source, encoding="utf-8")
+
+            changed = []
+            self.patcher.patch_sucompat_header(header, changed)
+            self.patcher.patch_sucompat_c(source, changed)
+            self.assertTrue(changed)
+            patched_header = header.read_text(encoding="utf-8")
+            patched_source = source.read_text(encoding="utf-8")
+
+            changed_again = []
+            self.patcher.patch_sucompat_header(header, changed_again)
+            self.patcher.patch_sucompat_c(source, changed_again)
+            self.assertEqual(changed_again, [])
+            self.assertEqual(header.read_text(encoding="utf-8"), patched_header)
+            self.assertEqual(source.read_text(encoding="utf-8"), patched_source)
+            return patched_header, patched_source
+
+    def test_modern_sucompat_adds_post_exec_session_hook(self):
+        header, source = self.patch_sucompat(
+            self.MODERN_SUCOMPAT_HEADER,
+            self.MODERN_SUCOMPAT_SOURCE,
+        )
+
+        self.assertIn(
+            "int ksu_handle_post_execveat_sucompat(int *fd, struct filename **filename_ptr,",
+            header,
+        )
+        self.assertEqual(source.count("int ksu_handle_post_execveat_sucompat("), 1)
+        self.assertIn("if (!retval || *retval < 0", source)
+        self.assertIn("(void)ksu_install_su_fd();", source)
+
+    def test_legacy_sucompat_adds_post_exec_session_hook(self):
+        _, source = self.patch_sucompat(
+            self.LEGACY_SUCOMPAT_HEADER,
+            self.LEGACY_SUCOMPAT_SOURCE,
+        )
+
+        self.assertEqual(source.count("int ksu_handle_post_execveat_sucompat("), 1)
+        self.assertIn("if (!retval || *retval < 0", source)
+        self.assertIn("(void)ksu_install_su_fd();", source)
+
 
 if __name__ == "__main__":
     unittest.main()
