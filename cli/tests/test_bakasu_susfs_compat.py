@@ -23,6 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/build.yml"
+PREPARE_SCRIPT = ROOT / ".github" / "scripts" / "prepare-nyasu-build.py"
 
 
 # --- Real-shaped fixtures -------------------------------------------------
@@ -323,22 +324,17 @@ class BakaSUWorkflowHardeningTests(unittest.TestCase):
         return match.group("body")
 
     def test_bakasu_install_verifies_the_requested_ref(self):
-        body = self.step_body("添加 KernelSU")
-        bakasu = body.split('"BakaSU")', 1)[1].split(";;", 1)[0]
+        properties = (ROOT / "root-providers" / "bakasu" / "module.prop").read_text(encoding="utf-8")
+        self.assertRegex(properties, r"(?m)^rootRepository=https://github\.com/Baka-SU/BakaSU\.git$")
+        self.assertRegex(properties, r"(?m)^rootCommit=[0-9a-f]{40}$")
+        self.assertIn("abkVariant=BakaSU", properties)
 
-        # No more unchecked pipe-to-bash.
-        self.assertNotIn("| bash -s", bakasu)
-        self.assertIn('-o "$setup_script"', bakasu)
-        # curl must fail on HTTP errors instead of feeding bash an error page.
-        self.assertIn("curl -fLSs", bakasu)
-        # Upstream setup.sh swallows a bad checkout, so it has to be neutralised.
-        self.assertIn("sed -i", bakasu)
-        self.assertIn("Checkout default branch", bakasu)
-        # And the resulting HEAD has to be checked against the request.
-        self.assertIn("requested_head", bakasu)
-        self.assertIn("resolved_head", bakasu)
-        self.assertIn('"$requested_head" != "$resolved_head"', bakasu)
-        self.assertIn("exit 1", bakasu)
+        # The build must check out the pinned commit and verify HEAD afterwards.
+        checkout = PREPARE_SCRIPT.read_text(encoding="utf-8").split("def checkout_provider(", 1)[1].split("\ndef ", 1)[0]
+        self.assertIn('re.fullmatch("[a-f0-9]{40}", commit)', checkout)
+        self.assertIn('git(destination, "checkout", "-B", "main", commit)', checkout)
+        self.assertIn('git(destination, "rev-parse", "HEAD").strip() != commit', checkout)
+        self.assertIn("源码版本不匹配", checkout)
 
     def test_susfs_skeleton_patch_failure_is_not_ignored(self):
         body = self.step_body("应用 SUSFS 补丁")
@@ -491,15 +487,22 @@ class BakaSUSplitLayoutCompatTests(unittest.TestCase):
             self.workflow,
         )
 
-    def test_both_rebuild_scripts_probe_both_layouts(self):
-        key = "for relative in (\"feature/selinux_hide.c\", \"feature/selinux_hide/selinux_hide.c\"):"
+    def test_workflow_probes_both_selinux_hide_layouts(self):
+        step = self.workflow.split("      - name: 修复 BakaSU SUSFS 源码兼容\n", 1)[1].split("      - name: ", 1)[0]
+        self.assertIn("BAKASU_SELINUX_HIDE_PATHS = (", step)
+        self.assertIn('"feature/selinux_hide.c",', step)
+        self.assertIn('"feature/selinux_hide/selinux_hide.c",', step)
+        self.assertIn("resolve_bakasu_selinux_hide(kernel_dir)", step)
+
+        # Upstream local rebuild.sh now only supports None/NyaSU; BakaSU layout
+        # probing must live in the workflow instead of the removed script path.
         for script in (
             ROOT / "new_test/rebuild.sh",
             ROOT / "desktop/assets/local_build/rebuild.sh",
         ):
             with self.subTest(script=script.name):
                 text = script.read_text(encoding="utf-8")
-                self.assertIn(key, text)
+                self.assertNotIn("feature/selinux_hide/selinux_hide.c", text)
                 self.assertNotIn('selinux_hide_c = kernel_dir / "feature/selinux_hide.c"', text)
 
 

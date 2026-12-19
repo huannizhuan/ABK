@@ -306,14 +306,11 @@ object KernelSupport {
         } else {
             "sm8650"
         }
-        val normalizedKsuBranch = normalizeKsuBranch(
-            if (isOnePlus || ksuVariant == KSU_VARIANT_NONE) KSU_BRANCH_STABLE else config.kernelsuBranch
-        )
+        val normalizedKsuBranch = KSU_BRANCH_STABLE
         val onePlusIsMtk = onePlusCpu.startsWith("mt")
-        val onePlusKpmSupported = !onePlusIsMtk && ksuVariant == KSU_VARIANT_SUKISU
-        val gkiKpmSupported = isKpmSupported(BUILD_TARGET_GKI, ksuVariant, normalizedKsuBranch)
         val onePlusProxyAllowed = !onePlusIsMtk
         val onePlusSusfsEnabled = onePlusSusfsSupported(line.androidVersion, line.kernelVersion)
+        val lineSusfsSupported = isSusfsSupportedForLine(line.androidVersion, line.kernelVersion)
         val onePlusLz4kdEnabled = onePlusLz4kdSupported(line.kernelVersion)
         return config.copy(
             buildTarget = target,
@@ -331,66 +328,40 @@ object KernelSupport {
             osPatchLevel = osPatch,
             kernelsuVariant = ksuVariant,
             kernelsuBranch = normalizedKsuBranch,
-            customRef = if (isOnePlus) "" else config.customRef.trim(),
+            customRef = "",
             version = if (isOnePlus) "" else config.version,
             buildTime = if (isOnePlus) "" else config.buildTime,
             useZram = if (isOnePlus) false else config.useZram,
-            useDdk = if (isOnePlus) false else config.useDdk,
-            useNtsync = if (isOnePlus) false else config.useNtsync,
-            useNetworking = if (isOnePlus) false else config.useNetworking,
-            useRekernel = if (isOnePlus) false else config.useRekernel,
-            useKpm = when {
-                ksuVariant == KSU_VARIANT_NONE -> false
-                isOnePlus -> onePlusKpmSupported && config.useKpm
-                else -> gkiKpmSupported && config.useKpm
-            },
+            useBbg = config.useBbg && (isOnePlus || bbgSupported(line.androidVersion, line.kernelVersion)),
+            useDdk = false,
+            useNtsync = !isOnePlus && config.useNtsync,
+            useNetworking = !isOnePlus && config.useNetworking,
+            useRekernel = !isOnePlus && config.useRekernel,
+            useKpm = false,
             cancelSusfs = when {
                 ksuVariant == KSU_VARIANT_NONE -> true
                 isOnePlus && !onePlusSusfsEnabled -> true
-                !isOnePlus && !isSusfsSupportedForLine(line.androidVersion, line.kernelVersion) -> true
+                !isOnePlus && !lineSusfsSupported -> true
                 else -> config.cancelSusfs
             },
-            kpmPassword = if (isOnePlus || ksuVariant == KSU_VARIANT_NONE || !gkiKpmSupported) "" else config.kpmPassword,
-            virtualizationSupport = if (isOnePlus) "off" else normalizeVirtualizationSupport(line.kernelVersion, config.virtualizationSupport),
+            kpmPassword = "",
+            virtualizationSupport = config.virtualizationSupport.orEmpty().takeIf {
+                !isOnePlus && it in virtualizationSupportOptions(line.kernelVersion)
+            } ?: "off",
+            suppOp = target == BUILD_TARGET_GKI && config.suppOp && suppOpSupported(line.androidVersion, line.kernelVersion),
+            zramFullAlgo = !isOnePlus && config.useZram && config.zramFullAlgo,
+            zramExtraAlgos = if (isOnePlus || !config.useZram || config.zramFullAlgo) "" else
+                config.zramExtraAlgos.orEmpty().split(",").map { it.trim().lowercase() }
+                    .filter { it in zramAlgorithms(line.kernelVersion) }.distinct().joinToString(","),
             customKernelOptions = if (isOnePlus) {
                 emptyList()
             } else {
                 normalizeCustomKernelOptions(config.customKernelOptions)
             },
-            useCustomExternalModules = if (isOnePlus) false else config.useCustomExternalModules,
-            customExternalModules = if (isOnePlus) {
-                emptyList()
-            } else {
-                config.customExternalModules.orEmpty()
-                    .mapNotNull { module ->
-                        val url = module.url.trim()
-                        if (url.isBlank()) {
-                            null
-                        } else {
-                            module.copy(
-                                url = url,
-                                stage = CustomExternalModuleStage.normalize(module.stage),
-                                entryKind = CustomExternalModuleEntryKind.normalize(module.entryKind),
-                                groupRepoUrl = module.groupRepoUrl.trim(),
-                                childId = module.childId.trim(),
-                                childName = module.childName.trim(),
-                                groupId = module.groupId.trim(),
-                                groupName = module.groupName.trim(),
-                                groupRole = module.groupRole.trim(),
-                                groupDescription = module.groupDescription.trim()
-                            )
-                        }
-                }
-                    .distinctBy {
-                        listOf(
-                            it.url.lowercase(),
-                            CustomExternalModuleStage.normalize(it.stage),
-                            CustomExternalModuleEntryKind.normalize(it.entryKind),
-                            it.groupRepoUrl.lowercase(),
-                            it.childId.lowercase()
-                        )
-                    }
-            },
+            nyasuModules = config.nyasuModules.orEmpty()
+                .map(String::trim)
+                .filter(String::isNotBlank)
+                .distinct(),
             onePlusCpu = if (isOnePlus) onePlusCpu else "sm8650",
             onePlusDeviceManifest = if (isOnePlus) onePlusDeviceManifest else "oneplus_12_b",
             onePlusUseLz4kd = if (isOnePlus) onePlusLz4kdEnabled && config.onePlusUseLz4kd else false,
@@ -504,24 +475,14 @@ object KernelSupport {
 
     fun normalizeKsuVariant(value: String?): String = normalizeKsuVariant(value, BUILD_TARGET_GKI)
 
+    @Suppress("UNUSED_PARAMETER")
     fun normalizeKsuVariant(value: String?, buildTarget: String?): String {
-        val lower = value.orEmpty().trim().lowercase()
-        // Upstream renamed ReSukiSU/ReSukiSU to Baka-SU/BakaSU; older app builds and
-        // already-saved build records still carry the retired spelling.
-        val isLegacyAlias = lower.isNotBlank() &&
-            KSU_VARIANT_LEGACY_ALIASES.any { it in lower }
-        val normalized = when {
-            lower == KSU_VARIANT_OFFICIAL.lowercase() -> KSU_VARIANT_OFFICIAL
-            lower == KSU_VARIANT_SUKISU.lowercase() -> KSU_VARIANT_SUKISU
-            lower == KSU_VARIANT_BAKASU.lowercase() -> KSU_VARIANT_BAKASU
-            lower == KSU_VARIANT_NONE.lowercase() || lower == "无" -> KSU_VARIANT_NONE
-            isLegacyAlias -> KSU_VARIANT_BAKASU
-            else -> KSU_VARIANT_BAKASU
-        }
-        return if (normalizeBuildTarget(buildTarget) == BUILD_TARGET_ONEPLUS) {
-            normalized.takeIf { it in ONEPLUS_KSU_VARIANT_OPTIONS } ?: KSU_VARIANT_SUKISU
-        } else {
-            normalized.takeIf { it in KSU_VARIANT_OPTIONS } ?: KSU_VARIANT_BAKASU
+        return when (value.orEmpty().trim().lowercase()) {
+            KSU_VARIANT_NYASU.lowercase() -> KSU_VARIANT_NYASU
+            "official", "kernelsu" -> KSU_VARIANT_OFFICIAL
+            "bakasu" -> KSU_VARIANT_BAKASU
+            "sukisu" -> KSU_VARIANT_SUKISU
+            else -> KSU_VARIANT_NONE
         }
     }
 
@@ -542,12 +503,15 @@ object KernelSupport {
         val lower = value.orEmpty().lowercase()
         if (lower.isBlank()) return null
         return when {
+            "nyasu" in lower || "nya-su" in lower || "nya_su" in lower -> KSU_VARIANT_NYASU
             "bakasu" in lower || "baka-su" in lower || "baka_su" in lower -> KSU_VARIANT_BAKASU
             KSU_VARIANT_LEGACY_ALIASES.any { it in lower } -> KSU_VARIANT_BAKASU
             // Shorter pre-rename spelling ("ReSuki") that survives in old build logs and
             // older kernel version strings; it is not covered by the longer aliases.
             "resuki" in lower -> KSU_VARIANT_BAKASU
             "sukisu" in lower -> KSU_VARIANT_SUKISU
+            // The first pinned BakaSU pack reported just the tag and commit (no repository).
+            lower.substringBefore(" · ").removeSuffix("-dirty") == "v4.2.0-rc3-ee6f4c6d" -> KSU_VARIANT_BAKASU
             else -> null
         }
     }
@@ -567,21 +531,13 @@ object KernelSupport {
     fun normalizeKsuBranch(value: String): String =
         value.takeIf { it in KSU_BRANCH_STANDARD_OPTIONS } ?: KSU_BRANCH_STABLE
 
-    fun isKpmSupported(buildTarget: String, ksuVariant: String, ksuBranch: String): Boolean {
-        val normalizedTarget = normalizeBuildTarget(buildTarget)
-        val normalizedVariant = normalizeKsuVariant(ksuVariant, normalizedTarget)
-        return normalizedVariant == KSU_VARIANT_SUKISU
-    }
+    @Suppress("UNUSED_PARAMETER")
+    fun isKpmSupported(buildTarget: String, ksuVariant: String, ksuBranch: String): Boolean = false
 
     /**
      * Variants whose kernel tree can follow the upstream SUSFS patch set, so the build
-     * toggle is meaningful for them.
-     *
-     * BakaSU used to be excluded because its built-in SUSFS could not track the upstream
-     * patch set (PR #328). That is no longer true: the workflow itself has no coupling
-     * between `kernelsu_variant` and `enable_susfs` (see kernel-custom.yml), and a
-     * BakaSU `Latest` + SUSFS build now succeeds end to end. `KSU_VARIANT_NONE` stays
-     * out because there is no root scheme to attach SUSFS to.
+     * toggle is meaningful for them. `KSU_VARIANT_NONE` stays out because there is no
+     * root scheme to attach SUSFS to.
      */
     val KSU_VARIANTS_WITH_SUSFS = setOf(
         KSU_VARIANT_OFFICIAL,
@@ -600,17 +556,13 @@ object KernelSupport {
     fun isSusfsSupportedForLine(androidVersion: String, kernelVersion: String): Boolean =
         "$androidVersion/$kernelVersion" != ANDROID17_UNSUPPORTED_LINE
 
+    fun zramAlgorithms(kernelVersion: String): List<String> =
+        listOf("lzo", "lz4", "lz4hc", "deflate", "842", "zstd") +
+            if (kernelVersion in setOf("6.12", "6.18")) emptyList()
+            else listOf("lz4k", "lz4kd", "lz4k_oplus")
+
     fun virtualizationSupportOptions(kernelVersion: String): List<String> =
         if (kernelVersion == "6.12" || kernelVersion == "6.18") listOf("off", "on") else listOf("off", "678", "123", "345")
-
-    private fun normalizeVirtualizationSupport(kernelVersion: String, value: String): String {
-        val normalized = value.trim().lowercase()
-        return when {
-            normalized in virtualizationSupportOptions(kernelVersion) -> normalized
-            kernelVersion in setOf("6.12", "6.18") && normalized in setOf("678", "123", "345") -> "on"
-            else -> "off"
-        }
-    }
 
     fun subLevelOptions(androidVersion: String, kernelVersion: String): List<String> =
         subLevels(lineFor(androidVersion, kernelVersion)) + "X"

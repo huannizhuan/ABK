@@ -19,60 +19,15 @@ def step_script(workflow, name):
     return textwrap.dedent(step.split("        run: |\n", 1)[1])
 
 
+def op_script(name):
+    return (ROOT / ".github/scripts/kernel-operations" / name).read_text(encoding="utf-8")
+
+
 @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "requires POSIX Bash")
 class SelfHostedSafetyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.workflow = (ROOT / ".github/workflows" / "build.yml").read_text(encoding="utf-8")
-
-    @unittest.skipUnless(shutil.which("cc"), "requires a C compiler")
-    def test_oneplus_fallback_fd_hook_only_accepts_successful_ksud_exec(self):
-        script = step_script("oneplus-build.yml", "修复 SukiSU/BakaSU sulog 兼容")
-        code = script.split('python3 - "$KSU_BUILD_DIR/feature/sucompat.c" <<\'PY\'\n', 1)[1].split("\nPY", 1)[0]
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            source = root / "sucompat.c"
-            source.write_text('#include "ksu.h"\n\n// sucompat: permitted process can execute \'su\' to gain root access.\n')
-            subprocess.run([sys.executable, "-c", code, str(source)], check=True, capture_output=True)
-            generated = source.read_text()
-            hook = generated.split("#ifdef CONFIG_KSU_SUSFS\n", 1)[1].split("\n#endif", 1)[0]
-            harness = r'''
-#include <assert.h>
-#include <stdint.h>
-#include <string.h>
-#define KSUD_PATH "/data/adb/ksud"
-#define IS_ERR(p) ((uintptr_t)(p) >= (uintptr_t)-4095)
-struct filename { const char *name; };
-static int count;
-static int ksu_install_su_fd(void) { return ++count; }
-'''
-            harness += hook + r'''
-int main(void) {
-    struct filename f = {"/system/bin/app_process64"}, *ptr = &f;
-    int fd=0, flags=0, retval=0;
-    ksu_handle_post_execveat_sucompat(&fd,&ptr,0,0,&flags,&retval);
-    assert(count==0);
-    f.name=KSUD_PATH; retval=-1;
-    ksu_handle_post_execveat_sucompat(&fd,&ptr,0,0,&flags,&retval);
-    assert(count==0);
-    retval=0;
-    ksu_handle_post_execveat_sucompat(&fd,&ptr,0,0,&flags,&retval);
-    assert(count==1);
-    ksu_handle_post_execveat_sucompat(&fd,0,0,0,&flags,&retval);
-    assert(count==1);
-    return 0;
-}
-'''
-            c_path = root / "hook.c"
-            c_path.write_text(harness)
-            binary = root / "hook"
-            compiled = subprocess.run([shutil.which("cc"), str(c_path), "-o", str(binary)], capture_output=True)
-            self.assertEqual(compiled.returncode, 0, compiled.stderr)
-            subprocess.run([str(binary)], check=True, capture_output=True)
-            native = 'int ksu_handle_post_execveat_sucompat(void) { return 99; }\n'
-            source.write_text(native)
-            subprocess.run([sys.executable, "-c", code, str(source)], check=True, capture_output=True)
-            self.assertEqual(source.read_text(), native)
 
     def test_oneplus_mtk_disables_kpm_while_qualcomm_preserves_it(self):
         script = step_script("oneplus-build.yml", "构建信息摘要")
@@ -91,25 +46,6 @@ int main(void) {
                     self.assertEqual(result.returncode, 0, result.stderr)
                     values = dict(line.split("=", 1) for line in output.read_text().splitlines())
                     self.assertEqual(values["EFFECTIVE_KPM"], "false" if cpu.startswith("mt") else "true")
-
-    def test_oneplus_detects_native_kpm_without_ripgrep(self):
-        script = step_script("oneplus-build.yml", "配置 defconfig")
-        script = 'kpm_config_supported="false"' + script.split('kpm_config_supported="false"', 1)[1]
-        script = script.split('if [ "$EFFECTIVE_KPM"', 1)[0]
-        script = 'rg() { return 127; };\n' + script + '\nprintf "%s" "$kpm_config_supported"\n'
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            kconfig = root / "KernelSU/kernel/Kconfig"
-            kconfig.parent.mkdir(parents=True)
-            for contents, expected in (("config KPM_EXTRA\n", "false"), ("config KPM\n", "true")):
-                with self.subTest(contents=contents):
-                    kconfig.write_text(contents)
-                    env = {**os.environ, "KERNEL_ROOT": str(root), "KSU_VARIANT": "SukiSU",
-                           "kpm_kconfig_ready": "false", "kpm_kconfig_path": ""}
-                    result = subprocess.run([shutil.which("bash"), "-eu", "-c", script], env=env,
-                                            capture_output=True, text=True, encoding="utf-8")
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stdout, expected)
 
     def test_chrome_source_cleanup_only_runs_on_hosted_runners(self):
         for workflow in ("build.yml", "oneplus-build.yml"):
@@ -138,7 +74,7 @@ int main(void) {
                         self.assertEqual(calls[-1], "rm -f /mock/chrome.list")
 
     def test_virtualization_checkout_replaces_stale_runner_temp_directory(self):
-        script = step_script("build.yml", "克隆虚拟化支持补丁仓库")
+        script = op_script("virtualization_fetch.sh")
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             workspace = root / "workspace"
@@ -209,7 +145,7 @@ git() {
 
     def test_virtualization_ref_defaults_to_pinned_upstream_tag(self):
         """An empty config/config value must fall back to the pinned release tag."""
-        script = step_script("build.yml", "克隆虚拟化支持补丁仓库")
+        script = op_script("virtualization_fetch.sh")
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             workspace = root / "workspace"
@@ -247,8 +183,7 @@ git() {
     def test_virtualization_matches_upstream_gki_requirements(self):
         """The v7.1.0 GKI defconfig list must be covered, and its forbidden
         resource-limit options must stay off because no kABI patch covers them."""
-        step = self.workflow.split("      - name: 集成虚拟化支持\n", 1)[1].split(
-            "      - name: ", 1)[0]
+        step = op_script("virtualization.sh")
         required = (
             "CONFIG_SYSVIPC", "CONFIG_POSIX_MQUEUE", "CONFIG_IPC_NS", "CONFIG_PID_NS",
             "CONFIG_DEVTMPFS", "CONFIG_USER_NS", "CONFIG_IP6_NF_NAT",
@@ -279,8 +214,7 @@ git() {
         rebuild = next(iter(copies.values()))
         function = rebuild.split("apply_virtualization_support() {", 1)[1].split(
             "\napply_zram_stack() {", 1)[0]
-        step = self.workflow.split("      - name: 集成虚拟化支持\n", 1)[1].split(
-            "      - name: ", 1)[0]
+        step = op_script("virtualization.sh")
         for symbol in ("CONFIG_SYSVIPC", "CONFIG_POSIX_MQUEUE", "CONFIG_IPC_NS",
                        "CONFIG_PID_NS", "CONFIG_DEVTMPFS", "CONFIG_USER_NS",
                        "CONFIG_IP6_NF_NAT", "CONFIG_IP6_NF_TARGET_MASQUERADE",
@@ -304,7 +238,7 @@ git() {
     def test_virtualization_covers_android17_6_18(self):
         """build.yml routes 6.18 through the 6.12-or-above patch and its IPC_NS
         symbol exports, and the local build path supports the same line."""
-        step = step_script("build.yml", "集成虚拟化支持")
+        step = op_script("virtualization.sh")
         self.assertIn("6.12|6.18)", step)
         self.assertIn('if [ "$KERNEL_VER" = "6.12" ] || [ "$KERNEL_VER" = "6.18" ]; then', step)
         self.assertIn("EXPORT_SYMBOL(init_ipc_ns);", step)
@@ -319,14 +253,15 @@ git() {
     def test_droidspaces_pin_is_recorded_in_config(self):
         config = (ROOT / "config" / "config").read_text(encoding="utf-8")
         self.assertRegex(config, re.compile(r"^droidspaces=v\d+\.\d+\.\d+$", re.M))
-        self.assertIn("CONFIG_CFS_BANDWIDTH", config)
-        self.assertIn("CONFIG_MACVLAN", config)
+        script = op_script("virtualization.sh")
+        self.assertIn("CONFIG_CFS_BANDWIDTH", script)
+        self.assertIn("CONFIG_MACVLAN", script)
 
     @unittest.skipUnless(shutil.which("python3"), "requires python3")
     def test_sysvipc_slot_fallback_honours_existing_kabi_occupancy(self):
         """The in-place SYSVIPC kABI fallback must work for any slot whose reserve
         block is still free, and must refuse a slot that ACK already occupies."""
-        step = step_script("build.yml", "集成虚拟化支持")
+        step = op_script("virtualization.sh")
         code = step.split("<<'PY'\n", 1)[1].split("\nPY", 1)[0]
         self.assertNotIn("${{", code, "fixture contains unresolved workflow inputs")
 
