@@ -76,6 +76,60 @@ class OfficialObserverCompatTests(unittest.TestCase):
         self.assertIn('find_kernel_symbol_exact("sel_handle_status_ops")', patched)
         self.assertEqual(ensure(patched, Path("feature/selinux_hide.c")), patched)
 
+    def test_skips_resolver_exports_when_resolver_object_is_built(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "hook").mkdir()
+            (root / "infra").mkdir()
+            lsm_hook = root / "hook/lsm_hook.c"
+            lsm_hook.write_text(
+                "static void probe(void)\n"
+                "{\n"
+                '    (void)ksu_resolve_symbol_for_functable_hook("x");\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "infra/symbol_resolver.c").write_text(
+                "void *ksu_resolve_symbol_for_functable_hook(const char *name)\n"
+                "{\n"
+                "    return 0;\n"
+                "}\n"
+                "unsigned long __nocfi find_kernel_symbol_exact(const char *name)\n"
+                "{\n"
+                "    return 0;\n"
+                "}\n"
+                "void __init ksu_init_symbol_resolver(void)\n"
+                "{\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "Kbuild").write_text(
+                "kernelsu-objs += infra/symbol_resolver.o\n",
+                encoding="utf-8",
+            )
+            original = lsm_hook.read_text(encoding="utf-8")
+
+            changed = self.namespace["ensure_official_symbol_resolver_exports"](root)
+
+            self.assertFalse(changed)
+            self.assertEqual(lsm_hook.read_text(encoding="utf-8"), original)
+
+    def test_adds_resolver_exports_when_resolver_object_is_absent(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "hook").mkdir()
+            lsm_hook = root / "hook/lsm_hook.c"
+            lsm_hook.write_text("#include <linux/kernel.h>\n", encoding="utf-8")
+
+            changed = self.namespace["ensure_official_symbol_resolver_exports"](root)
+            text = lsm_hook.read_text(encoding="utf-8")
+
+            self.assertTrue(changed)
+            self.assertIn("abk_ksu_lookup_symbol", text)
+            self.assertIn("void *ksu_resolve_symbol_for_functable_hook", text)
+            self.assertIn("unsigned long find_kernel_symbol_exact", text)
+            self.assertIn("void ksu_init_symbol_resolver", text)
+
     def test_completes_a_partially_rejected_susfs_observer_hunk(self):
         partial = (
             "static struct fsnotify_group *ksu_fsnotify_group;\n"

@@ -4483,6 +4483,40 @@ jobs:
                   raise SystemExit(f"未找到 {path}，无法补齐 Official SUSFS hook 符号")
 
               text = path.read_text()
+              resolver = ksu_dir / "infra/symbol_resolver.c"
+              kbuild = ksu_dir / "Kbuild"
+              resolver_text = resolver.read_text() if resolver.exists() else ""
+              resolver_built = (
+                  resolver.exists()
+                  and kbuild.exists()
+                  and "infra/symbol_resolver.o" in kbuild.read_text()
+              )
+              resolver_defines = {
+                  "ksu_resolve_symbol_for_functable_hook": re.search(
+                      r"(?m)^void\s+\*\s*ksu_resolve_symbol_for_functable_hook\s*\(",
+                      resolver_text,
+                  ),
+                  "find_kernel_symbol_exact": re.search(
+                      r"(?m)^unsigned long\s+(?:__nocfi\s+)?find_kernel_symbol_exact\s*\(",
+                      resolver_text,
+                  ),
+                  "ksu_init_symbol_resolver": re.search(
+                      r"(?m)^void\s+(?:__init\s+)?ksu_init_symbol_resolver\s*\(",
+                      resolver_text,
+                  ),
+              }
+              add_resolve = not re.search(
+                  r"(?m)^\s*void\s+\*\s*ksu_resolve_symbol_for_functable_hook\s*\(", text
+              ) and not (resolver_built and resolver_defines["ksu_resolve_symbol_for_functable_hook"])
+              add_find = not re.search(
+                  r"(?m)^\s*unsigned long\s+find_kernel_symbol_exact\s*\(", text
+              ) and not (resolver_built and resolver_defines["find_kernel_symbol_exact"])
+              add_init = not re.search(
+                  r"(?m)^\s*void\s+ksu_init_symbol_resolver\s*\(", text
+              ) and not (resolver_built and resolver_defines["ksu_init_symbol_resolver"])
+              if not (add_resolve or add_find or add_init):
+                  return False
+
               additions = []
               if "abk_ksu_lookup_symbol(" not in text:
                   additions.append(
@@ -4507,11 +4541,11 @@ jobs:
                       "#endif\n"
                       "}\n"
                   )
-              if not re.search(r"(?m)^\s*void\s+\*\s*ksu_resolve_symbol_for_functable_hook\s*\(", text):
+              if add_resolve:
                   additions.append("void *ksu_resolve_symbol_for_functable_hook(const char *symbol_name)\n{\n    return abk_ksu_lookup_symbol(symbol_name);\n}\n")
-              if not re.search(r"(?m)^\s*unsigned long\s+find_kernel_symbol_exact\s*\(", text):
+              if add_find:
                   additions.append("unsigned long find_kernel_symbol_exact(const char *symbol_name)\n{\n    return (unsigned long)abk_ksu_lookup_symbol(symbol_name);\n}\n")
-              if not re.search(r"(?m)^\s*void\s+ksu_init_symbol_resolver\s*\(", text):
+              if add_init:
                   additions.append("void ksu_init_symbol_resolver(void)\n{\n}\n")
 
               if not additions:
