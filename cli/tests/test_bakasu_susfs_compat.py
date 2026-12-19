@@ -12,6 +12,9 @@ These tests pin down that ``fake_state`` stays optional (both source
 generations must pass) while the newer-interface guard still rejects a tree
 that matches neither generation.
 """
+import contextlib
+import io
+import pathlib
 import re
 import textwrap
 import unittest
@@ -498,6 +501,190 @@ class BakaSUSplitLayoutCompatTests(unittest.TestCase):
                 text = script.read_text(encoding="utf-8")
                 self.assertIn(key, text)
                 self.assertNotIn('selinux_hide_c = kernel_dir / "feature/selinux_hide.c"', text)
+
+
+def load_statx_heal_script():
+    """Extract the fs/stat.c self-heal script body from build.yml.
+
+    The script lives in an inline ``python3 - <<'PY'`` heredoc; it is cut out
+    textually, de-indented, and returned as source (not exec'd) so tests can
+    run it against a rooted ``pathlib`` shim instead of chdir-ing.
+    """
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    marker = "这里按「声明在、使用不在」自愈"
+    start = workflow.index(marker)
+    start = workflow.index("          python3 - <<'PY'", start)
+    end = workflow.index("\n          PY", start)
+    body = textwrap.dedent(workflow[start + len("          python3 - <<'PY'\n"):end])
+    return body
+
+
+STATX_PRISTINE = textwrap.dedent(
+    """\
+    #include <linux/susfs_def.h>
+
+    static int vfs_statx(int dfd, const char __user *filename, int flags,
+                         struct kstat *stat, u32 request_mask, unsigned int query_flags)
+    {
+        struct path path;
+        unsigned lookup_flags = 0;
+        int error;
+    #ifdef CONFIG_KSU_SUSFS
+        struct filename *fname = NULL;
+    #endif
+
+    retry:
+        error = user_path_at(dfd, filename, lookup_flags, &path);
+        if (error)
+            goto out;
+
+        error = vfs_getattr(&path, stat, request_mask, flags);
+        if (error)
+            goto out_path;
+        if (stat->result_mask & STATX_SUS_KSTAT) {
+            stat->result_mask &= ~STATX_SUS_KSTAT;
+        }
+        stat->mnt_id = real_mount(path.mnt)->mnt_id;
+        stat->result_mask |= STATX_MNT_ID;
+        if (path.mnt->mnt_root == path.dentry)
+            stat->attributes |= STATX_ATTR_MOUNT_ROOT;
+    out_path:
+        path_put(&path);
+        return error;
+    }
+    """
+)
+
+
+class StatxSelfHealBypassTests(unittest.TestCase):
+    """Regression tests for the fs/stat.c self-heal block in build.yml."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = WORKFLOW.read_text(encoding="utf-8")
+        cls.heal_body = load_statx_heal_script()
+
+    def heal_into(self, text):
+        """Run the heal script against ``fs/stat.c`` inside a temp root.
+
+        The workflow script resolves ``fs/stat.c`` relatively; instead of
+        chdir-ing (which misbehaves under some runners) a rooted ``pathlib``
+        shim resolves the relative path into the temp root.
+        """
+        import tempfile
+
+        class RootedPathlib:
+            def __init__(self, root):
+                self._root = Path(root)
+
+            def Path(self, arg):
+                resolved = Path(arg)
+                return resolved if resolved.is_absolute() else self._root / resolved
+
+        with tempfile.TemporaryDirectory() as temp:
+            stat_c = Path(temp) / "fs" / "stat.c"
+            stat_c.parent.mkdir(parents=True, exist_ok=True)
+            stat_c.write_text(text, encoding="utf-8")
+            # The script opens with ``import pathlib`` which would clobber a
+            # pre-seeded shim, so neutralize it textually: the shim is then
+            # injected as ``pathlib`` in the exec namespace instead.
+            body = self.heal_body.replace("import pathlib\n", "", 1)
+            namespace = {"pathlib": RootedPathlib(temp)}
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                try:
+                    exec(compile(body, "<statx_self_heal>", "exec"), namespace)
+                except SystemExit:
+                    pass
+            return stat_c.read_text(encoding="utf-8"), out.getvalue()
+
+    def heal_lines(self, text):
+        # The heal script operates on exact "\t"-indented upstream text; the
+        # textwrap.dedent fixtures use spaces, so swap them back per line.
+        return self.heal_into(text.replace("    ", "\t"))
+
+    def test_heal_adds_bypass_and_is_idempotent(self):
+        healed, out = self.heal_lines(STATX_PRISTINE)
+        self.assertIn("putname(fname);", healed)
+        self.assertIn("goto bypass_orig_flow;", healed)
+        self.assertIn("bypass_orig_flow:", healed)
+        self.assertIn("已自愈 fs/stat.c 的 SUSFS statx 使用段", out)
+        self.assertIn("已自愈 fs/stat.c 的 SUS_KSTAT bypass 段", out)
+        # Second run on the healed tree must be a no-op.
+        again, again_out = self.heal_lines(healed)
+        self.assertEqual(again, healed)
+        self.assertNotIn("已自愈", again_out)
+
+    def test_fully_patched_tree_is_left_untouched(self):
+        # Simulate a tree where the upstream 50_add hunks landed cleanly: the
+        # retry: block carries the SUSFS flow (putname) and the SUS_KSTAT guard
+        # plus ``bypass_orig_flow:`` label bracket ``mnt_id``/``STATX_MNT_ID``,
+        # exactly as hunk #5 writes them — the heal must change nothing.
+        fully = STATX_PRISTINE.replace("    ", "\t")
+        fully = fully.replace(
+            "retry:\n"
+            "\terror = user_path_at(dfd, filename, lookup_flags, &path);\n"
+            "\tif (error)\n"
+            "\t\tgoto out;\n",
+            "retry:\n"
+            "#ifdef CONFIG_KSU_SUSFS\n"
+            "\tfname = getname_flags(filename, lookup_flags, NULL);\n"
+            "\n"
+            "\tif (likely(susfs_is_current_proc_no_su()))\n"
+            "\t\tgoto orig_flow;\n"
+            "\n"
+            "\tif (static_branch_likely(&ksu_su_compat_enabled)) {\n"
+            "\t\tif (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))\n"
+            "\t\t\tksu_handle_stat(&dfd, &fname, &flags);\n"
+            "\t}\n"
+            "\n"
+            "orig_flow:\n"
+            "\terror = filename_lookup(dfd, fname, lookup_flags, &path, NULL);\n"
+            "\tputname(fname);\n"
+            "#else\n"
+            "\terror = user_path_at(dfd, filename, lookup_flags, &path);\n"
+            "#endif\n"
+            "\tif (error)\n"
+            "\t\tgoto out;\n",
+        )
+        fully = fully.replace(
+            "\terror = vfs_getattr(&path, stat, request_mask, flags);\n"
+            "\tif (error)\n"
+            "\t\tgoto out_path;\n"
+            "\tif (stat->result_mask & STATX_SUS_KSTAT) {\n"
+            "\t\tstat->result_mask &= ~STATX_SUS_KSTAT;\n"
+            "\t}\n"
+            "\tstat->mnt_id = real_mount(path.mnt)->mnt_id;\n",
+            "\terror = vfs_getattr(&path, stat, request_mask, flags);\n"
+            "\n"
+            "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+            "\tif (stat->result_mask & (STATX_SUS_KSTAT_FUSE | STATX_SUS_KSTAT)) {\n"
+            "\t\tstat->result_mask &= ~(STATX_SUS_KSTAT_FUSE | STATX_SUS_KSTAT);\n"
+            "\t\tgoto bypass_orig_flow;\n"
+            "\t}\n"
+            "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+            "\tstat->mnt_id = real_mount(path.mnt)->mnt_id;\n"
+            "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+            "bypass_orig_flow:\n"
+            "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n",
+        )
+        untouched, out = self.heal_lines(fully)
+        self.assertEqual(untouched, fully)
+        self.assertNotIn("::warning::", out)
+
+    def test_missing_bypass_anchor_warns_and_skips(self):
+        source = STATX_PRISTINE.replace("    ", "\t").replace(
+            "\tstat->mnt_id = real_mount(path.mnt)->mnt_id;\n", ""
+        )
+        healed, out = self.heal_lines(source)
+        # Segment A still heals; segment B warns and skips.
+        self.assertIn("putname(fname);", healed)
+        self.assertNotIn("bypass_orig_flow:", healed)
+        self.assertIn("::warning::fs/stat.c SUS_KSTAT bypass 段与预期上下文不匹配", out)
+
+    def test_workflow_heal_block_covers_both_segments(self):
+        self.assertIn("bypass_orig_flow:", self.workflow)
+        self.assertIn("STATX_SUS_KSTAT_FUSE", self.workflow)
+        self.assertIn("已自愈 fs/stat.c 的 SUS_KSTAT bypass 段", self.workflow)
 
 
 if __name__ == "__main__":

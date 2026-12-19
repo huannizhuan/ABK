@@ -2189,50 +2189,83 @@ jobs:
           # 某些较新的内核树（如 LineageOS 设备树）在 vfs_statx 的 retry: 段引入了
           # 额外的错误检查/标签改名，使 50_add 的「SUSFS 使用」hunk 上下文不匹配而被
           # reject：此时 fname 声明已落地、使用未落地，-Wunused-variable 会让编译失败。
-          # 这里按「声明在、使用不在」自愈，把 retry: 段补成 SUSFS 版本。
+          # 这里按「声明在、使用不在」自愈，把 retry: 段补成 SUSFS 版本；同一 reject
+          # 还会丢失 vfs_getattr 之后的 SUS_KSTAT bypass 流（伪装在 statx 路径失效），
+          # 一并按两行唯一锚点补齐。
           python3 - <<'PY'
           import pathlib
           p = pathlib.Path("fs/stat.c")
           if not p.is_file():
               raise SystemExit(0)
           s = p.read_text()
+          original = s
           if "struct filename *fname = NULL;" not in s:
               raise SystemExit(0)
-          if "putname(fname);" in s:
-              raise SystemExit(0)
-          old = (
-              "retry:\n"
-              "\terror = user_path_at(dfd, filename, lookup_flags, &path);\n"
-              "\tif (error)\n"
-              "\t\tgoto out;\n"
-          )
-          new = (
-              "retry:\n"
-              "#ifdef CONFIG_KSU_SUSFS\n"
-              "\tfname = getname_flags(filename, lookup_flags, NULL);\n"
-              "\n"
-              "\tif (likely(susfs_is_current_proc_no_su()))\n"
-              "\t\tgoto orig_flow;\n"
-              "\n"
-              "\tif (static_branch_likely(&ksu_su_compat_enabled)) {\n"
-              "\t\tif (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))\n"
-              "\t\t\tksu_handle_stat(&dfd, &fname, &flags);\n"
-              "\t}\n"
-              "\n"
-              "orig_flow:\n"
-              "\terror = filename_lookup(dfd, fname, lookup_flags, &path, NULL);\n"
-              "\tputname(fname);\n"
-              "#else\n"
-              "\terror = user_path_at(dfd, filename, lookup_flags, &path);\n"
-              "#endif\n"
-              "\tif (error)\n"
-              "\t\tgoto out;\n"
-          )
-          if s.count(old) != 1:
-              print("::warning::fs/stat.c retry: 段与预期上下文不匹配，未自愈（请检查上游漂移）")
-              raise SystemExit(0)
-          p.write_text(s.replace(old, new))
-          print("已自愈 fs/stat.c 的 SUSFS statx 使用段")
+          changed = False
+          # 段 A：retry: 段的 SUSFS statx 使用
+          if "putname(fname);" not in s:
+              old = (
+                  "retry:\n"
+                  "\terror = user_path_at(dfd, filename, lookup_flags, &path);\n"
+                  "\tif (error)\n"
+                  "\t\tgoto out;\n"
+              )
+              new = (
+                  "retry:\n"
+                  "#ifdef CONFIG_KSU_SUSFS\n"
+                  "\tfname = getname_flags(filename, lookup_flags, NULL);\n"
+                  "\n"
+                  "\tif (likely(susfs_is_current_proc_no_su()))\n"
+                  "\t\tgoto orig_flow;\n"
+                  "\n"
+                  "\tif (static_branch_likely(&ksu_su_compat_enabled)) {\n"
+                  "\t\tif (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))\n"
+                  "\t\t\tksu_handle_stat(&dfd, &fname, &flags);\n"
+                  "\t}\n"
+                  "\n"
+                  "orig_flow:\n"
+                  "\terror = filename_lookup(dfd, fname, lookup_flags, &path, NULL);\n"
+                  "\tputname(fname);\n"
+                  "#else\n"
+                  "\terror = user_path_at(dfd, filename, lookup_flags, &path);\n"
+                  "#endif\n"
+                  "\tif (error)\n"
+                  "\t\tgoto out;\n"
+              )
+              if s.count(old) == 1:
+                  s = s.replace(old, new)
+                  changed = True
+                  print("已自愈 fs/stat.c 的 SUSFS statx 使用段")
+              else:
+                  print("::warning::fs/stat.c retry: 段与预期上下文不匹配，未自愈（请检查上游漂移）")
+          # 段 B：vfs_getattr 之后的 SUS_KSTAT bypass 流。仅当 hunk #2 的伪装主体
+          # 已落地（会引用 STATX_SUS_KSTAT 宏）时才补，避免叠加新的编译面。
+          if "bypass_orig_flow:" not in s and "STATX_SUS_KSTAT" in s:
+              anchor = (
+                  "\tstat->mnt_id = real_mount(path.mnt)->mnt_id;\n"
+                  "\tstat->result_mask |= STATX_MNT_ID;\n"
+              )
+              bypass = (
+                  "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+                  "\tif (stat->result_mask & (STATX_SUS_KSTAT_FUSE | STATX_SUS_KSTAT)) {\n"
+                  "\t\tstat->result_mask &= ~(STATX_SUS_KSTAT_FUSE | STATX_SUS_KSTAT);\n"
+                  "\t\tgoto bypass_orig_flow;\n"
+                  "\t}\n"
+                  "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+                  "\tstat->mnt_id = real_mount(path.mnt)->mnt_id;\n"
+                  "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+                  "bypass_orig_flow:\n"
+                  "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+                  "\tstat->result_mask |= STATX_MNT_ID;\n"
+              )
+              if s.count(anchor) == 1:
+                  s = s.replace(anchor, bypass)
+                  changed = True
+                  print("已自愈 fs/stat.c 的 SUS_KSTAT bypass 段")
+              else:
+                  print("::warning::fs/stat.c SUS_KSTAT bypass 段与预期上下文不匹配，未自愈（请检查上游漂移）")
+          if changed and s != original:
+              p.write_text(s)
           PY
 
           if [ "$ABK_KSU_VARIANT" == "SukiSU" ] || [ "$ABK_KSU_VARIANT" == "BakaSU" ]; then
