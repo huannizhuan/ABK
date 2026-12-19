@@ -235,6 +235,27 @@ class BuildWizardTest {
         compose.onNodeWithText("feature-x").assertExists()
     }
 
+    @Test fun providerBranchPanelIsAvailableForBakasu() {
+        compose.setContent {
+            AbkTheme(themeMode = "light", dynamicColorEnabled = false) {
+                var config by remember {
+                    mutableStateOf(
+                        KernelSupport.normalize(
+                            KernelBuildConfig(kernelsuVariant = KSU_VARIANT_BAKASU)
+                        )
+                    )
+                }
+                WizardRootBranch(config, { config = KernelSupport.normalize(it) })
+            }
+        }
+
+        label(R.string.build_ksu_branch).assertExists()
+        click(R.string.build_ksu_branch)
+        compose.onNodeWithText(KSU_BRANCH_DEV).performClick()
+        compose.waitForIdle()
+        label(R.string.build_ksu_branch_latest_hint).assertExists()
+    }
+
     @Test fun selectVersionFromSheet() {
         render()
         click(R.string.wizard_next)

@@ -171,7 +171,7 @@
     <string name="build_revision_placeholder">e.g. r11</string>
     <string name="build_kernelsu_config">KernelSU config</string>
     <string name="build_kernelsu_variant">Root solution</string>
-    <string name="build_ksu_branch">KSU branch</string>
+    <string name="build_ksu_branch">Root branch</string>
     <string name="build_custom_ksu_ref">Custom KSU commit/ref</string>
     <string name="build_custom_ksu_ref_placeholder">e.g. branch, tag, or full 40-character commit SHA</string>
     <string name="build_ksu_branch_latest_hint">Dev resolves the upstream dev branch (falling back to main); Latest resolves the upstream main branch; Custom accepts a branch, tag, or full 40-character commit SHA.</string>

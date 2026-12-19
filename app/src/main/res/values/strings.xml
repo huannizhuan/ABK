@@ -173,7 +173,7 @@
     <string name="build_revision_placeholder">如: r11</string>
     <string name="build_kernelsu_config">KernelSU 配置</string>
     <string name="build_kernelsu_variant">Root 方案</string>
-    <string name="build_ksu_branch">KSU 分支</string>
+    <string name="build_ksu_branch">Root 分支</string>
     <string name="build_custom_ksu_ref">自定义 KSU commit/ref</string>
     <string name="build_custom_ksu_ref_placeholder">例如: 分支名、tag 或完整 40 位 commit SHA</string>
     <string name="build_ksu_branch_latest_hint">Dev 解析上游 dev 分支（不存在时回退 main）；Latest 解析上游 main 分支；Custom 填写分支名、tag 或完整 40 位 commit SHA。</string>

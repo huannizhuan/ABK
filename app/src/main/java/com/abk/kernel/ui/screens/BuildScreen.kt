@@ -1225,6 +1225,10 @@ fun BuildScreen(
                                     buildCustomKernelOptionSummaryText(kernelOptionSummary), ::openKernelOptionsPage)
                             }
                         }
+                        if (page.stage.id == "root" &&
+                            page.nodes.flattenNodes().none { it.type == "root_picker" }) {
+                            WizardRootBranch(config, vm::updateBuildConfig)
+                        }
                     }
                 }
             }
@@ -3262,38 +3266,45 @@ internal fun WizardRoot(
                 )
             }
     }
-    if (KernelSupport.isProviderVariant(config.kernelsuVariant)) {
-        WizardPanel {
-            WizardPicker(
-                label = stringResource(R.string.build_ksu_branch),
-                value = KernelSupport.normalizeKsuBranch(config.kernelsuBranch),
-                options = KernelSupport.ksuBranchOptions(),
-                onSelect = {
-                    update(KernelSupport.normalize(config.copy(kernelsuBranch = it)))
-                }
+    WizardRootBranch(config, update)
+}
+
+@Composable
+internal fun WizardRootBranch(
+    config: KernelBuildConfig,
+    update: (KernelBuildConfig) -> Unit
+) {
+    if (!KernelSupport.isProviderVariant(config.kernelsuVariant)) return
+    WizardPanel {
+        WizardPicker(
+            label = stringResource(R.string.build_ksu_branch),
+            value = KernelSupport.normalizeKsuBranch(config.kernelsuBranch),
+            options = KernelSupport.ksuBranchOptions(),
+            onSelect = {
+                update(KernelSupport.normalize(config.copy(kernelsuBranch = it)))
+            }
+        )
+        AnimatedVisibility(
+            config.kernelsuBranch == KSU_BRANCH_DEV ||
+                config.kernelsuBranch == KSU_BRANCH_LATEST
+        ) {
+            Text(
+                text = stringResource(R.string.build_ksu_branch_latest_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            AnimatedVisibility(
-                config.kernelsuBranch == KSU_BRANCH_DEV ||
-                    config.kernelsuBranch == KSU_BRANCH_LATEST
-            ) {
-                Text(
-                    text = stringResource(R.string.build_ksu_branch_latest_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            AnimatedVisibility(config.kernelsuBranch == KSU_BRANCH_CUSTOM) {
-                OutlinedTextField(
-                    value = config.customRef,
-                    onValueChange = { update(config.copy(customRef = it)) },
-                    label = { Text(stringResource(R.string.build_custom_ksu_ref)) },
-                    placeholder = { Text(stringResource(R.string.build_custom_ksu_ref_placeholder)) },
-                    colors = appFieldColors(),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("build-ksu-custom-ref"),
-                    singleLine = true
-                )
-            }
+        }
+        AnimatedVisibility(config.kernelsuBranch == KSU_BRANCH_CUSTOM) {
+            OutlinedTextField(
+                value = config.customRef,
+                onValueChange = { update(config.copy(customRef = it)) },
+                label = { Text(stringResource(R.string.build_custom_ksu_ref)) },
+                placeholder = { Text(stringResource(R.string.build_custom_ksu_ref_placeholder)) },
+                colors = appFieldColors(),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().testTag("build-ksu-custom-ref"),
+                singleLine = true
+            )
         }
     }
 }

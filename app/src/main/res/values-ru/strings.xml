@@ -171,7 +171,7 @@
     <string name="build_revision_placeholder">например, r11</string>
     <string name="build_kernelsu_config">Настройка KernelSU</string>
     <string name="build_kernelsu_variant">Вариант Root</string>
-    <string name="build_ksu_branch">Ветка KSU</string>
+    <string name="build_ksu_branch">Ветка Root</string>
     <string name="build_custom_ksu_ref">Свой KSU commit/ref</string>
     <string name="build_custom_ksu_ref_placeholder">например, ветка, tag или полный 40-символьный SHA коммита</string>
     <string name="build_ksu_branch_latest_hint">Dev использует ветку dev upstream (с откатом на main); Latest — ветку main upstream; Custom принимает ветку, tag или полный 40-символьный SHA коммита.</string>
