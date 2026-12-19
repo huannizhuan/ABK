@@ -37,6 +37,36 @@ class OfficialObserverCompatTests(unittest.TestCase):
     def test_workflow_runs_the_observer_repair(self):
         self.assertIn("ensure_official_observer_compat(ksu_dir)", self.code)
 
+    def test_restores_symbol_resolver_include_removed_by_susfs(self):
+        source = (
+            '#include "selinux_hide.h"\n'
+            "\n"
+            "static DEFINE_MUTEX(selinux_hide_mutex);\n"
+            "bool ksu_selinux_hide_enabled __read_mostly = false;\n"
+            "bool ksu_selinux_hide_running __read_mostly = false;\n"
+            "struct selinux_state fake_state;\n"
+            "\n"
+            "#ifdef CONFIG_KSU_SUSFS\n"
+            "DEFINE_STATIC_KEY_FALSE(fake_status_initialize_key);\n"
+            "struct page *fake_status = NULL;\n"
+            "void initialize_fake_status(void)\n"
+            "{\n"
+            "}\n"
+            "#endif\n"
+            "\n"
+            "static void probe(void)\n"
+            "{\n"
+            '    (void)find_kernel_symbol_exact("write_op");\n'
+            "}\n"
+        )
+        ensure = self.namespace["ensure_official_selinux_hide_exports"]
+
+        patched = ensure(source, Path("feature/selinux_hide.c"))
+
+        self.assertIn('#include "infra/symbol_resolver.h"', patched)
+        self.assertEqual(patched.count('#include "infra/symbol_resolver.h"'), 1)
+        self.assertEqual(ensure(patched, Path("feature/selinux_hide.c")), patched)
+
     def test_completes_a_partially_rejected_susfs_observer_hunk(self):
         partial = (
             "static struct fsnotify_group *ksu_fsnotify_group;\n"

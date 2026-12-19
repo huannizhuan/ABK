@@ -4267,6 +4267,9 @@ jobs:
           def ensure_official_selinux_hide_exports(text, path):
               text = normalize_official_selinux_hide_exports(text)
 
+              if "find_kernel_symbol_exact(" in text and '#include "infra/symbol_resolver.h"' not in text:
+                  text = ensure_include(text, '#include "infra/symbol_resolver.h"', '#include "selinux_hide.h"\n')
+
               if not re.search(r"(?m)^\s*bool\s+ksu_selinux_hide_enabled\s+__read_mostly\s*=\s*false\s*;", text):
                   text = ensure_line_after_any(
                       text,
@@ -4796,6 +4799,9 @@ jobs:
 
           def ensure_official_selinux_hide_exports(text, path):
               text = normalize_official_selinux_hide_exports(text)
+
+              if "find_kernel_symbol_exact(" in text and '#include "infra/symbol_resolver.h"' not in text:
+                  text = ensure_include(text, '#include "infra/symbol_resolver.h"', '#include "selinux_hide.h"\n')
 
               if not re.search(r"(?m)^\s*bool\s+ksu_selinux_hide_enabled\s+__read_mostly\s*=\s*false\s*;", text):
                   text = ensure_line_after_any(
