@@ -4519,6 +4519,36 @@ jobs:
               print(f"已补齐 {path} 的 Official SUSFS supercall 声明")
               return True
 
+          def ensure_official_observer_compat(ksu_dir):
+              path = ksu_dir / "manager/pkg_observer.c"
+              if not path.exists():
+                  return False
+
+              text = path.read_text()
+              original = text
+              # The SUSFS integration patch renames the global fsnotify group
+              # in one hunk and rewrites init/exit in a later hunk. Older
+              # KernelSU sources (Official Stable/Dev) still call
+              # fsnotify_put_group(), so that later hunk is rejected and leaves
+              # the old names behind after the declaration was already renamed.
+              if "static struct fsnotify_group *ksu_fsnotify_group;" not in text:
+                  return False
+
+              text = re.sub(r"\bg\b", "ksu_fsnotify_group", text)
+              text = text.replace("g_watch", "ksu_watch_dir_data_system")
+
+              if re.search(r"(?m)^static struct fsnotify_group \*g\s*;", text):
+                  raise SystemExit(f"{path} 仍含旧 fsnotify group 声明")
+              if re.search(r"\bg_watch\b", text):
+                  raise SystemExit(f"{path} 仍含旧 g_watch 名称")
+
+              if text == original:
+                  return False
+
+              path.write_text(text)
+              print(f"已修复 {path} 的 Official SUSFS observer 兼容")
+              return True
+
           ksu_dir = Path("common/drivers/kernelsu")
           if not ksu_dir.exists():
               raise SystemExit("未找到 common/drivers/kernelsu，无法修复 Official SUSFS")
@@ -4574,6 +4604,7 @@ jobs:
           changed = ensure_official_symbol_resolver_exports(ksu_dir) or changed
           changed = ensure_official_susfs_dispatch_compat(ksu_dir) or changed
           changed = ensure_official_runtime_compat(ksu_dir) or changed
+          changed = ensure_official_observer_compat(ksu_dir) or changed
           changed = ensure_official_boot_event_compat(ksu_dir) or changed
           changed = ensure_official_sulog_argv_compat(ksu_dir) or changed
           changed = ensure_official_app_profile_compat(ksu_dir) or changed
