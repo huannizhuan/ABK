@@ -54,9 +54,16 @@ class OfficialObserverCompatTests(unittest.TestCase):
             "}\n"
             "#endif\n"
             "\n"
+            "static void hook_selinux_status_open();\n"
+            "\n"
             "static void probe(void)\n"
             "{\n"
             '    (void)find_kernel_symbol_exact("write_op");\n'
+            "    hook_selinux_status_open();\n"
+            "}\n"
+            "\n"
+            "void __init ksu_selinux_hide_init(void)\n"
+            "{\n"
             "}\n"
         )
         ensure = self.namespace["ensure_official_selinux_hide_exports"]
@@ -65,6 +72,8 @@ class OfficialObserverCompatTests(unittest.TestCase):
 
         self.assertIn('#include "infra/symbol_resolver.h"', patched)
         self.assertEqual(patched.count('#include "infra/symbol_resolver.h"'), 1)
+        self.assertIn("static void hook_selinux_status_open(void)", patched)
+        self.assertIn('find_kernel_symbol_exact("sel_handle_status_ops")', patched)
         self.assertEqual(ensure(patched, Path("feature/selinux_hide.c")), patched)
 
     def test_completes_a_partially_rejected_susfs_observer_hunk(self):

@@ -4270,6 +4270,41 @@ jobs:
               if "find_kernel_symbol_exact(" in text and '#include "infra/symbol_resolver.h"' not in text:
                   text = ensure_include(text, '#include "infra/symbol_resolver.h"', '#include "selinux_hide.h"\n')
 
+              status_hook_defined = re.search(
+                  r"(?m)^\s*static\s+void\s+hook_selinux_status_open\s*\(\s*(?:void)?\s*\)\s*\{",
+                  text,
+              )
+              if "hook_selinux_status_open();" in text and not status_hook_defined:
+                  definition = dedent("""\
+                  static void hook_selinux_status_open(void)
+                  {
+                      if (orig_sel_open_handle_status)
+                          return;
+                      if (!sel_open_handle_status_slot) {
+                          struct file_operations *ops = find_kernel_symbol_exact("sel_handle_status_ops");
+                          if (!ops) {
+                              pr_err("selinux_hide: sel_handle_status_ops not found, fake status will not work\\n");
+                              return;
+                          }
+                          sel_open_handle_status_slot = &ops->open;
+                      }
+                      sel_open_handle_status_fn new_fn = my_sel_open_handle_status;
+                      orig_sel_open_handle_status = *sel_open_handle_status_slot;
+                      int ret = ksu_patch_text(sel_open_handle_status_slot, &new_fn, sizeof(new_fn),
+                                               KSU_PATCH_TEXT_FLUSH_DCACHE);
+                      if (ret) {
+                          pr_err("selinux_hide: init: patch_text sel_open_handle_status err: %d\\n", ret);
+                          sel_open_handle_status_slot = NULL;
+                          orig_sel_open_handle_status = NULL;
+                      }
+                  }
+
+                  """)
+                  anchor = "void __init ksu_selinux_hide_init("
+                  if anchor not in text:
+                      raise SystemExit(f"{path} 缺少 ksu_selinux_hide_init 锚点，无法补回 hook_selinux_status_open")
+                  text = text.replace(anchor, definition + anchor, 1)
+
               if not re.search(r"(?m)^\s*bool\s+ksu_selinux_hide_enabled\s+__read_mostly\s*=\s*false\s*;", text):
                   text = ensure_line_after_any(
                       text,
@@ -4802,6 +4837,41 @@ jobs:
 
               if "find_kernel_symbol_exact(" in text and '#include "infra/symbol_resolver.h"' not in text:
                   text = ensure_include(text, '#include "infra/symbol_resolver.h"', '#include "selinux_hide.h"\n')
+
+              status_hook_defined = re.search(
+                  r"(?m)^\s*static\s+void\s+hook_selinux_status_open\s*\(\s*(?:void)?\s*\)\s*\{",
+                  text,
+              )
+              if "hook_selinux_status_open();" in text and not status_hook_defined:
+                  definition = dedent("""\
+                  static void hook_selinux_status_open(void)
+                  {
+                      if (orig_sel_open_handle_status)
+                          return;
+                      if (!sel_open_handle_status_slot) {
+                          struct file_operations *ops = find_kernel_symbol_exact("sel_handle_status_ops");
+                          if (!ops) {
+                              pr_err("selinux_hide: sel_handle_status_ops not found, fake status will not work\\n");
+                              return;
+                          }
+                          sel_open_handle_status_slot = &ops->open;
+                      }
+                      sel_open_handle_status_fn new_fn = my_sel_open_handle_status;
+                      orig_sel_open_handle_status = *sel_open_handle_status_slot;
+                      int ret = ksu_patch_text(sel_open_handle_status_slot, &new_fn, sizeof(new_fn),
+                                               KSU_PATCH_TEXT_FLUSH_DCACHE);
+                      if (ret) {
+                          pr_err("selinux_hide: init: patch_text sel_open_handle_status err: %d\\n", ret);
+                          sel_open_handle_status_slot = NULL;
+                          orig_sel_open_handle_status = NULL;
+                      }
+                  }
+
+                  """)
+                  anchor = "void __init ksu_selinux_hide_init("
+                  if anchor not in text:
+                      raise SystemExit(f"{path} 缺少 ksu_selinux_hide_init 锚点，无法补回 hook_selinux_status_open")
+                  text = text.replace(anchor, definition + anchor, 1)
 
               if not re.search(r"(?m)^\s*bool\s+ksu_selinux_hide_enabled\s+__read_mostly\s*=\s*false\s*;", text):
                   text = ensure_line_after_any(
